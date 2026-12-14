@@ -9,7 +9,10 @@
       "handlingAgent": "regional-failover",
       "agentMode": "Review",
       "isEnabled": true,
-      "maxAutomatedInvestigationAttempts": 1
+      "maxAutomatedInvestigationAttempts": 1,
+      "$commentMerge": "Portal 'Alert reinvestigation cooldown': alerts matching this plan within mergeWindowHours of an investigation's start join that investigation instead of starting a new one. The portal default (3 h) silently swallows scenario re-runs; 1 h keeps the cost guard and lets you re-run a scenario an hour later.",
+      "mergeEnabled": true,
+      "mergeWindowHours": 1
     }
   ],
   "ops": []

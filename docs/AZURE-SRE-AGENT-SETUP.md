@@ -173,10 +173,17 @@ workspace binding).
 
 ```json
 { "name": "dr-lab-regional", "titleContains": "dr-lab-", "priorities": ["Sev1","Sev2"],
-  "handlingAgent": "regional-failover", "agentMode": "Review", "maxAutomatedInvestigationAttempts": 1 }
+  "handlingAgent": "regional-failover", "agentMode": "Review", "maxAutomatedInvestigationAttempts": 1,
+  "mergeEnabled": true, "mergeWindowHours": 1 }
 ```
 
 - Keep **one** automated attempt per incident: regional alerts fire in bursts and every investigation consumes AAU.
+- **Alert reinvestigation cooldown** (`mergeEnabled` / `mergeWindowHours`, portal: *Incident response plan →
+  Alert reinvestigation cooldown*): alerts matching the plan within the window of an investigation's **start** are
+  merged into it instead of starting a new one. The portal default is **3 h**, which silently swallows a scenario
+  re-run (the alert fires, no new investigation starts). The lab sets **1 h**: wait at least an hour after the
+  previous investigation started before re-running a scenario, or temporarily set `"mergeEnabled": false` and
+  re-run `configure-sre-agent.ps1 -Agent dr`.
 - Keep **Review**: a failover changes production routing; a human approves.
 - The default "all incidents" plan is deleted on both agents so nothing else triggers an investigation.
 - The ops agent has no incident plan in the lab. In production, wire it to ServiceNow application incidents.
@@ -350,7 +357,7 @@ In Review mode each write still needs approval.
 | Symptom | Fix |
 |---|---|
 | Configure script 403 on the agent endpoint | SRE Agent Administrator propagation — wait 5 min and re-run |
-| Alert fires but no investigation | Check the DR agent's incident platform is *Azure Monitor* and the `dr-lab-regional` plan exists; the alert must be in a managed RG |
+| Alert fires but no investigation | Check the DR agent's incident platform is *Azure Monitor* and the `dr-lab-regional` plan exists; the alert must be in a managed RG. On a scenario **re-run**, the alert reinvestigation cooldown (1 h in the lab, 3 h portal default) merges it into the previous investigation (section 3) |
 | Investigation started by the ops agent | Should not happen — its plans are deleted; re-run `configure-sre-agent.ps1 -Agent ops` |
 | A2A check fails / `RemoteAgent` not added | Enable *Early access to features* on both agents, wait for the caller-role RBAC (~5 min), re-run the configure script (section 4a) |
 | HTTP trigger 401/403 | Caller needs *SRE Agent Standard User*; token audience must be the agent endpoint |

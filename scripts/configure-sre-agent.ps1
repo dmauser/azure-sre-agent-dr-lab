@@ -219,7 +219,8 @@ if ($Agent -eq 'both' -and -not $SkipA2A) {
 } else {
     # Not (re)creating connections: keep RemoteAgent on subagents whose agent already has a verified outgoing connection.
     foreach ($k in $agents.Keys) {
-        try { $a2aReady[$k] = [bool](@((Invoke-A2A Get $agents[$k].endpoint 'outgoing-connections').data) | Where-Object { $_.enabled -and $_.discovery.agentCard }) }
+        # The list omits discovery.agentCard; a verified connection has discovery.fetchedAt set and no lastError.
+        try { $a2aReady[$k] = [bool](@((Invoke-A2A Get $agents[$k].endpoint 'outgoing-connections').data) | Where-Object { $_.enabled -and $_.discovery -and $_.discovery.fetchedAt -and -not $_.discovery.lastError }) }
         catch { }
     }
 }
@@ -356,11 +357,14 @@ foreach ($key in $agents.Keys) {
             handlingAgent                     = $f.handlingAgent
             agentMode                         = if ($key -eq 'dr') { $ResponsePlanMode } else { $f.agentMode }
             maxAutomatedInvestigationAttempts = [int]($f.maxAutomatedInvestigationAttempts ?? 1)
+            # Portal 'Alert reinvestigation cooldown'.
+            mergeEnabled                      = [bool]($f.mergeEnabled ?? $true)
+            mergeWindowHours                  = [int]($f.mergeWindowHours ?? 1)
         }
         # The incident platform finishes provisioning after the agent: retry for up to ~2.5 minutes.
         try {
             Set-ExtendedItem $ep 'incidentFilters' $f.name 'IncidentFilter' $props -Retries 5
-            Write-Ok "$($f.name): '$($f.titleContains)*' $($f.priorities -join '/') -> $($f.handlingAgent) ($($props.agentMode))"
+            Write-Ok "$($f.name): '$($f.titleContains)*' $($f.priorities -join '/') -> $($f.handlingAgent) ($($props.agentMode), cooldown $(if ($props.mergeEnabled) { "$($props.mergeWindowHours) h" } else { 'off' }))"
         } catch { Write-Warn2 "$($f.name): $_ (is the Azure Monitor incident platform connected? Re-run later.)" }
     }
     $keep = @($wanted | ForEach-Object { $_.name })
