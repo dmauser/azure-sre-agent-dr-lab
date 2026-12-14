@@ -49,7 +49,7 @@ consumer path that needs an explicit failover decision (private DNS) and an inte
 Start a background call loop so the audience can watch responses change region:
 
 ```powershell
-while ($true) { ./scripts/call-api.ps1 -Path both -Count 3 -IntervalSeconds 2; Start-Sleep 20 }   # -Count max is 100
+./scripts/watch-lab.ps1   # live: region serving traffic + DNS / Front Door / DR replicas (add -Probes for the internal path)
 ```
 
 ### Suggested storyline (45 minutes)

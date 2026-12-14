@@ -63,7 +63,7 @@ Useful helpers:
 
 | Command | Purpose |
 |---|---|
-| `while ($true) { ./scripts/call-api.ps1 -Path both -Count 3 -IntervalSeconds 2; Start-Sleep 20 }` | Live call loop showing `x-apim-region` / `x-backend-region` for both paths (keep it on screen) |
+| `./scripts/watch-lab.ps1 [-Probes]` | Live monitor (keep it on screen): one line per call through Front Door with `x-apim-region` / `x-backend-region`, plus DNS target, Front Door origin states and DR min replicas; green = East US 2, yellow = Central US, red = error |
 | `./scripts/failover.ps1` / `./scripts/failback.ps1` | Break-glass runbook (same steps the DR agent proposes), `-WhatIf` supported |
 | `./scripts/reset-lab.ps1` | All scenario resets + failback + baseline enforcement |
 | `./scripts/validate.ps1` | End-to-end health check of the lab |

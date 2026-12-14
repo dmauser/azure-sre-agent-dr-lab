@@ -73,7 +73,7 @@ sequenceDiagram
 ## How to activate
 
 ```powershell
-while ($true) { ./scripts/call-api.ps1 -Path both -Count 3 -IntervalSeconds 2; Start-Sleep 20 }   # second terminal, keep visible
+./scripts/watch-lab.ps1   # live: region serving traffic + DNS / Front Door / DR replicas (add -Probes for the internal path)
 ./scenarios/s01-apim-region-outage/inject.ps1                        # Chaos Studio (default)
 ./scenarios/s01-apim-region-outage/inject.ps1 -UseScript             # same rule created directly (no Chaos)
 ./scenarios/s01-apim-region-outage/inject.ps1 -WhatIf

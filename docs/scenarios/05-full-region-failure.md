@@ -84,7 +84,7 @@ sequenceDiagram
 ## How to activate
 
 ```powershell
-while ($true) { ./scripts/call-api.ps1 -Path both -Count 3 -IntervalSeconds 2; Start-Sleep 20 }
+./scripts/watch-lab.ps1   # live: region serving traffic + DNS / Front Door / DR replicas (add -Probes for the internal path)
 ./scenarios/s05-full-region-failure/inject.ps1 -WhatIf
 ./scenarios/s05-full-region-failure/inject.ps1
 ```

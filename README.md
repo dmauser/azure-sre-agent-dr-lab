@@ -370,7 +370,7 @@ runbook (DNS Zone Contributor, Container Apps Contributor, CDN Profile Contribut
 A 45-minute script with talk tracks is in [docs/SRE-DEMO-RUNBOOK.md](docs/SRE-DEMO-RUNBOOK.md). The short version:
 
 1. `./scripts/validate.ps1`, then keep a traffic loop running in a second terminal:
-   `while ($true) { ./scripts/call-api.ps1 -Path both -Count 3 -IntervalSeconds 2; Start-Sleep 20 }`
+   `./scripts/watch-lab.ps1   # live: region serving traffic + DNS / Front Door / DR replicas (add -Probes for the internal path)`
    (`-Count` is limited to 1–100; the internal calls run as one batch on the VM through `az vm run-command`).
 2. **S04** to show proactive readiness, then reset it.
 3. **S02** to show the agent *not* failing over on a single signal.
@@ -466,7 +466,7 @@ delay), DNS still resolving the old IP, agents not receiving alerts, HTTP trigge
 ├── scripts/
 │   ├── deploy.ps1              Deploy + configure
 │   ├── configure-sre-agent.ps1 Upload sre-agent/ config to both agents
-│   ├── validate.ps1, call-api.ps1
+│   ├── validate.ps1, call-api.ps1, watch-lab.ps1
 │   ├── failover.ps1, failback.ps1, reset-lab.ps1, destroy-lab.ps1
 │   ├── enable-sre-remediation.ps1, simulate-major-incident.ps1
 │   └── lib/                    Shared helpers (common.ps1, runbook.ps1)
@@ -515,7 +515,7 @@ delay), DNS still resolving the old IP, agents not receiving alerts, HTTP trigge
   proposing a failover (`401` is not a regional signal).
 - **Front Door Standard, no WAF; HTTP between Front Door and App Gateway.** Acceptable for a lab with the
   `X-Azure-FDID` check; production uses Premium + WAF and HTTPS end to end ([SECURITY.md](docs/SECURITY.md#lab-shortcuts-vs-production)).
-- `call-api.ps1 -Count` is capped at 100 calls per run; loop it for long demos.
+- `call-api.ps1 -Count` is capped at 100 calls per run; use `watch-lab.ps1` for continuous monitoring.
 
 ## Extending the lab
 
