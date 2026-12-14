@@ -31,7 +31,7 @@ az apim show -n {{apim_dr_name}} -g {{rg_dr}} --query "{state:provisioningState,
 | Step | Command | Expected time |
 |---|---|---|
 | 1. Warm DR backend | `az containerapp update -n orders-api -g {{rg_dr}} --min-replicas 1 --subscription {{subscription_id}}` | ~30–60 s |
-| 2. Smoke test DR gateway | VM run command with `curl --resolve api.contoso.internal:443:{{apim_dr_private_ip}}` (see subagent `regional-failover`) | ~30 s |
+| 2. Smoke test DR gateway | VM run command `--scripts "/opt/lab/smoke.sh {{apim_dr_private_ip}}"` → `RESULT PASS` (see subagent `regional-failover`) | ~30 s |
 | 3. Swap DNS | `az network private-dns record-set a update -g {{rg_global}} -z {{dns_zone_name}} -n {{dns_record_name}} --set "aRecords[0].ipv4Address={{apim_dr_private_ip}}" --subscription {{subscription_id}}` | instant + TTL 30 s |
 | 4. (Optional) Promote DR APIM | `az apim update -n {{apim_dr_name}} -g {{rg_dr}} --sku-name Premium --sku-capacity 1 --no-wait --subscription {{subscription_id}}` | 30–60+ min |
 

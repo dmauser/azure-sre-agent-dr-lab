@@ -82,3 +82,6 @@ regional event, record that as a signal (East US 2 may be down) and continue alo
   `dr-lab-real-service-health`.
 - The on-prem VM has no public IP: run commands on it with `az vm run-command invoke -g {{rg_onprem}} -n {{onprem_vm_name}}
   --command-id RunShellScript --scripts "..." --subscription {{subscription_id}}` (the probe is `api-probe.timer`, script `/opt/lab/probe.sh`).
+  Keep `--scripts` to a single simple command — inline curl/token/quoting is rejected by command validation.
+  Gateway smoke test: `--scripts "/opt/lab/smoke.sh <gateway-ip>"` (`RESULT PASS` = `/health/`, `/health/deep` and
+  authenticated `/orders` all 200; the `orders` line shows `apim=`/`backend=` region).

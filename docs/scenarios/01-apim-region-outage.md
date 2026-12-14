@@ -153,7 +153,7 @@ internal path.
 2. Notes the internet path already failed over automatically — **no action needed there**.
 3. Proposes the runbook, one approval per step:
    1. `az containerapp update -n orders-api -g rg-drlab-dr-cus --min-replicas 1`
-   2. Smoke test from the VM with `curl --resolve api.contoso.internal:443:<DR IP>` → `/health/` and `/orders-api/orders` = 200 from Central US
+   2. Smoke test from the VM with run-command `--scripts "/opt/lab/smoke.sh <DR IP>"` (pins the hostname with `curl --resolve`) → `/health/`, `/health/deep` and `/orders-api/orders` = 200 from Central US, `RESULT PASS`
    3. `az network private-dns record-set a update … -n api --set "aRecords[0].ipv4Address=<DR IP>"`
    4. `az afd origin update … --origin-name agw-eus2 --enabled-state Disabled` (no split-brain on recovery)
 4. Verifies `ResolvedIp = DR IP`, `ApimRegion = Central US` for 3 minutes and posts the failover report.

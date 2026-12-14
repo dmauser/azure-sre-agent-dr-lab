@@ -65,9 +65,12 @@ State the classification, the signals you used (with numbers and times), and the
    `AppVersion` seen for `BackendRegion == "eastus2"` in `ApiProbe_CL`). Report drift, do not block on it unless the user says so.
 2. **Smoke-test the DR gateway** from the on-prem VM, bypassing DNS:
    ```
-   az vm run-command invoke -g {{rg_onprem}} -n {{onprem_vm_name}} --command-id RunShellScript --subscription {{subscription_id}} --scripts "source /etc/lab/probe.env; T=\$(curl -s -H Metadata:true \"http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=\$API_AUDIENCE&client_id=\$IDENTITY_CLIENT_ID\" | jq -r .access_token); curl -s -o /dev/null -w 'health=%{http_code}\n' --cacert /etc/ssl/lab/ca.pem --resolve api.contoso.internal:443:{{apim_dr_private_ip}} https://api.contoso.internal/health/; curl -s -D - -o /dev/null --cacert /etc/ssl/lab/ca.pem --resolve api.contoso.internal:443:{{apim_dr_private_ip}} -H \"Authorization: Bearer \$T\" https://api.contoso.internal/orders-api/orders | grep -iE '^HTTP|x-apim-region|x-backend-region|x-app-version'"
+   az vm run-command invoke -g {{rg_onprem}} -n {{onprem_vm_name}} --command-id RunShellScript --subscription {{subscription_id}} --scripts "/opt/lab/smoke.sh {{apim_dr_private_ip}}"
    ```
-   Required: `health=200`, `HTTP/1.1 200`, `x-apim-region: Central US`, `x-backend-region: centralus`.
+   `/opt/lab/smoke.sh` is pre-installed on the VM: it pins the hostname to the given IP, gets the VM's managed-identity
+   token itself and calls `/health/`, `/health/deep` and the authenticated `/orders-api/orders`.
+   Required: `RESULT PASS`, and on the `orders` line `apim=Central US backend=centralus`.
+   Always use this exact one-line form — never inline curl/token logic in `--scripts` (command validation rejects it).
    (The first request after scale-from-zero can take 10–30 s; retry once.)
 3. **Swap private DNS** (the actual internal failover — update, never delete):
    `az network private-dns record-set a update -g {{rg_global}} -z {{dns_zone_name}} -n {{dns_record_name}} --set "aRecords[0].ipv4Address={{apim_dr_private_ip}}" --subscription {{subscription_id}}`
@@ -120,9 +123,9 @@ East US 2 healthy 15 min (probe via api-eus2/agw-eus2, Service Health resolved) 
 
 ## Failback (only on explicit request, after the criteria are met)
 
-1. Verify the primary for 15 continuous minutes: the primary gateway answers the smoke test with
-   `--resolve api.contoso.internal:443:{{apim_primary_private_ip}}` (both `/health/` and the anonymous deep check
-   `/health/deep`, which also proves the East US 2 backend), the internal probe of `api-eus2` is healthy, and
+1. Verify the primary for 15 continuous minutes: the primary gateway passes the smoke test
+   (`--scripts "/opt/lab/smoke.sh {{apim_primary_private_ip}}"` → `RESULT PASS`, `apim=East US 2 backend=eastus2`;
+   it covers `/health/`, `/health/deep` and authenticated `/orders`), the internal probe of `api-eus2` is healthy, and
    Service Health is resolved. (If `agw-eus2` is disabled, Front Door health for it is not evaluated — rely on the
    direct checks and App Gateway backend health.)
 2. Approval → `az network private-dns record-set a update -g {{rg_global}} -z {{dns_zone_name}} -n {{dns_record_name}} --set "aRecords[0].ipv4Address={{apim_primary_private_ip}}" --subscription {{subscription_id}}`

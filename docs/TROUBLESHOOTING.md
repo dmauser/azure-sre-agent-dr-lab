@@ -67,6 +67,7 @@ api_ca_pem` to the VM.
 | VM identity lacks the app role `Orders.Read` | Entra → Enterprise apps → `drlab-orders-api-<s>` → Users and groups |
 | Calling without a token | `call-api.ps1 -Anonymous` returns 401 by design |
 | Probe rows with `401` only from the VM | IMDS returned no token and `probe.sh` still called the API (no empty-token guard). Check `systemctl status api-probe.timer` and `/opt/lab/probe.sh` on the VM (via run-command); it clears when the managed identity endpoint answers again. Can trip `dr-lab-api-unreachable-internal`; the agents classify 401 as identity, not regional |
+| Agent's run-command smoke test fails with `ValidationError` | The SRE agent rejects `--scripts` strings with command substitution, escaped quotes or token handling. Agents must call the pre-installed helper: `--scripts "/opt/lab/smoke.sh <gateway-ip>"`. If `/opt/lab/smoke.sh` is missing, run `terraform apply` (resource `azurerm_virtual_machine_run_command.onprem_smoke` installs it without recreating the VM), then re-run `configure-sre-agent.ps1` so the agents have the current runbooks |
 
 ### `Status = 0` in `ApiProbe_CL`
 

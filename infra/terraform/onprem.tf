@@ -91,6 +91,20 @@ resource "azurerm_linux_virtual_machine" "onprem" {
   ]
 }
 
+# Gateway smoke-test helper (/opt/lab/smoke.sh <gateway-ip>) used by the SRE agents and failover.ps1.
+# Installed with a managed run command (not cloud-init) so changing it never recreates the VM, and so
+# agents can run a single argument-only command instead of an inline script with tokens and quoting.
+resource "azurerm_virtual_machine_run_command" "onprem_smoke" {
+  name               = "install-smoke-sh"
+  location           = azurerm_linux_virtual_machine.onprem.location
+  virtual_machine_id = azurerm_linux_virtual_machine.onprem.id
+  tags               = local.common_tags
+
+  source {
+    script = "mkdir -p /opt/lab && echo '${base64encode(replace(file("${path.module}/files/smoke.sh"), "\r\n", "\n"))}' | base64 -d > /opt/lab/smoke.sh && chmod 0755 /opt/lab/smoke.sh && echo installed"
+  }
+}
+
 resource "time_sleep" "onprem_identity" {
   depends_on      = [azuread_app_role_assignment.onprem_vm, azurerm_role_assignment.onprem_dcr]
   create_duration = "120s"

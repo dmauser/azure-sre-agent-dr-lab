@@ -249,7 +249,7 @@ sequenceDiagram
   DR->>H: classification + runbook proposal
   H-->>DR: approve step 1
   DR->>ACA: az containerapp update --min-replicas 1
-  DR->>VM: run-command: curl --resolve …:DR-IP /health/ and /orders-api/orders
+  DR->>VM: run-command: /opt/lab/smoke.sh DR-IP (health, deep, /orders)
   VM-->>DR: 200, x-apim-region: Central US
   H-->>DR: approve step 3
   DR->>Z: az network private-dns record-set a update … aRecords[0].ipv4Address=DR-IP

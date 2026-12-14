@@ -46,7 +46,7 @@ toggle (`agw-eus2` disabled on failover, enabled on failback) that keeps both pa
 
 1. Confirm two signals (decision matrix). Record `T0`.
 2. Warm DR: `az containerapp update -n orders-api -g rg-drlab-dr-cus --min-replicas 1`.
-3. Smoke test the DR gateway (`curl --resolve api.contoso.internal:443:<DR APIM IP> .../health/` and `/orders-api/orders` with a token) → 200, `x-apim-region: Central US`.
+3. Smoke test the DR gateway from the on-prem VM: run-command `--scripts "/opt/lab/smoke.sh <DR APIM IP>"` (pins the hostname to the IP, calls `/health/`, `/health/deep` and `/orders-api/orders` with the VM's token) → `RESULT PASS` → 200, `x-apim-region: Central US`.
 4. Swap DNS: `az network private-dns record-set a update -g rg-drlab-global -z contoso.internal -n api --set "aRecords[0].ipv4Address=<DR APIM IP>"`.
 5. Verify 3 minutes of internal probe success served from Central US.
 6. Pin internet traffic to Central US (no split-brain when East US 2 recovers): `az afd origin update -g rg-drlab-global --profile-name <afd profile> --origin-group-name og-apim --origin-name agw-eus2 --enabled-state Disabled`.
