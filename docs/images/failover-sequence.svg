@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="930" viewBox="0 0 1600 930" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">Failover sequence - S01 regional APIM outage</title>
+  <desc id="d">Swimlane sequence from fault injection through probe failure, alert, DR agent incident, investigation, DNS swap proposal approved in Review mode, execution, verification and failback.</desc>
+  <defs>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0078D4"/></marker>
+    <marker id="arrs-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0078D4"/></marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#D97706"/></marker>
+    <marker id="arrs-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#D97706"/></marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#7C3AED"/></marker>
+    <marker id="arrs-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#7C3AED"/></marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#15803D"/></marker>
+    <marker id="arrs-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#15803D"/></marker>
+    <marker id="arr-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6B7280"/></marker>
+    <marker id="arrs-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6B7280"/></marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#DC2626"/></marker>
+    <marker id="arrs-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#DC2626"/></marker>
+    <marker id="arr-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1F2937"/></marker>
+    <marker id="arrs-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1F2937"/></marker>
+  </defs>
+  <rect width="1600" height="930" fill="#F8FAFC"/>
+  <text x="40" y="44" font-size="24" font-weight="bold" fill="#1F2937" text-anchor="start">Failover sequence — S01 regional APIM outage</text>
+  <text x="40" y="68" font-size="13" font-weight="normal" fill="#4B5563" text-anchor="start">Chaos fault → detection → SRE Agent incident → approved DNS swap → verification → failback</text>
+
+  <!-- Swimlanes -->
+  <rect x="40" y="100" width="1520" height="117" rx="8" fill="#FEF2F2" stroke="#E5E7EB" stroke-width="1"/>
+  <rect x="40" y="100" width="6" height="117" rx="3" fill="#DC2626"/>
+  <text x="58" y="150" font-size="14" font-weight="bold" fill="#DC2626" text-anchor="start">Chaos Studio</text>
+  <rect x="40" y="225" width="1520" height="117" rx="8" fill="#F0FDF4" stroke="#E5E7EB" stroke-width="1"/>
+  <rect x="40" y="225" width="6" height="117" rx="3" fill="#15803D"/>
+  <text x="58" y="275" font-size="14" font-weight="bold" fill="#15803D" text-anchor="start">On-prem probe</text>
+  <text x="58" y="293" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">vm-drlab-onprem</text>
+  <rect x="40" y="350" width="1520" height="117" rx="8" fill="#F3F4F6" stroke="#E5E7EB" stroke-width="1"/>
+  <rect x="40" y="350" width="6" height="117" rx="3" fill="#6B7280"/>
+  <text x="58" y="400" font-size="14" font-weight="bold" fill="#6B7280" text-anchor="start">Azure Monitor</text>
+  <text x="58" y="418" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">dr-lab-* alerts</text>
+  <rect x="40" y="475" width="1520" height="117" rx="8" fill="#FFF7ED" stroke="#E5E7EB" stroke-width="1"/>
+  <rect x="40" y="475" width="6" height="117" rx="3" fill="#D97706"/>
+  <text x="58" y="525" font-size="14" font-weight="bold" fill="#D97706" text-anchor="start">SRE Agent</text>
+  <text x="58" y="543" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">sre-dr-cus</text>
+  <rect x="40" y="600" width="1520" height="117" rx="8" fill="#F5F3FF" stroke="#E5E7EB" stroke-width="1"/>
+  <rect x="40" y="600" width="6" height="117" rx="3" fill="#7C3AED"/>
+  <text x="58" y="650" font-size="14" font-weight="bold" fill="#7C3AED" text-anchor="start">Operator</text>
+  <text x="58" y="668" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">(Review mode)</text>
+  <rect x="40" y="725" width="1520" height="117" rx="8" fill="#EFF6FF" stroke="#E5E7EB" stroke-width="1"/>
+  <rect x="40" y="725" width="6" height="117" rx="3" fill="#0078D4"/>
+  <text x="58" y="775" font-size="14" font-weight="bold" fill="#0078D4" text-anchor="start">Azure resources</text>
+  <text x="58" y="793" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">DNS · AFD · ACA</text>
+  <rect x="204" y="96" width="0.5" height="750" rx="0" fill="none" stroke="#CBD5E1" stroke-width="1.2"/>
+
+  <!-- Steps -->
+  <rect x="220" y="114" width="175" height="89" rx="8" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.4"/>
+  <circle cx="236" cy="131" r="11" fill="#DC2626"/>
+  <text x="236" y="135" font-size="11.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">1</text>
+  <text x="253" y="136" font-size="12.5" font-weight="bold" fill="#1F2937" text-anchor="start">Fault injected</text>
+  <text x="232" y="156" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">NSG deny on snet-apim</text>
+  <text x="232" y="171" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">chaos-drlab-apim-</text>
+  <text x="232" y="186" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">eus2-outage (30 min)</text>
+  <rect x="330" y="239" width="175" height="89" rx="8" fill="#FFFFFF" stroke="#15803D" stroke-width="1.4"/>
+  <circle cx="346" cy="256" r="11" fill="#15803D"/>
+  <text x="346" y="260" font-size="11.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">2</text>
+  <text x="363" y="261" font-size="12.5" font-weight="bold" fill="#1F2937" text-anchor="start">Probe fails</text>
+  <text x="342" y="281" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">api.contoso.internal</text>
+  <text x="342" y="296" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">→ timeouts / errors</text>
+  <text x="342" y="311" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">→ ApiProbe_CL</text>
+  <rect x="520" y="364" width="185" height="89" rx="8" fill="#FFFFFF" stroke="#6B7280" stroke-width="1.4"/>
+  <circle cx="536" cy="381" r="11" fill="#6B7280"/>
+  <text x="536" y="385" font-size="11.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">3</text>
+  <text x="553" y="386" font-size="12.5" font-weight="bold" fill="#1F2937" text-anchor="start">Alert fires</text>
+  <text x="532" y="406" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">dr-lab-api-unreachable-</text>
+  <text x="532" y="421" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">internal (Sev 1)</text>
+  <text x="532" y="436" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">eval 1 min / window 5 min</text>
+  <rect x="720" y="489" width="180" height="89" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="1.4"/>
+  <circle cx="736" cy="506" r="11" fill="#D97706"/>
+  <text x="736" y="510" font-size="11.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">4</text>
+  <text x="753" y="511" font-size="12.5" font-weight="bold" fill="#1F2937" text-anchor="start">Incident opened</text>
+  <text x="732" y="531" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">Azure Monitor incident</text>
+  <text x="732" y="546" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">platform → sre-dr-cus</text>
+  <text x="732" y="561" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">DR runbook skill loads</text>
+  <rect x="920" y="489" width="200" height="89" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="1.4"/>
+  <circle cx="936" cy="506" r="11" fill="#D97706"/>
+  <text x="936" y="510" font-size="11.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">5</text>
+  <text x="953" y="511" font-size="12.5" font-weight="bold" fill="#1F2937" text-anchor="start">Investigates</text>
+  <text x="932" y="531" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">KQL: ApiProbe_CL, APIM logs</text>
+  <text x="932" y="546" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">NSG rules, resource health</text>
+  <text x="932" y="561" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">DR region health ✓</text>
+  <rect x="1000" y="614" width="190" height="89" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.4"/>
+  <circle cx="1016" cy="631" r="11" fill="#7C3AED"/>
+  <text x="1016" y="635" font-size="11.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">6</text>
+  <text x="1033" y="636" font-size="12.5" font-weight="bold" fill="#1F2937" text-anchor="start">Approves plan</text>
+  <text x="1012" y="656" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">DNS swap + scale DR app</text>
+  <text x="1012" y="671" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">+ disable AFD agw-eus2</text>
+  <text x="1012" y="686" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">Review mode → human OK</text>
+  <rect x="1100" y="739" width="200" height="89" rx="8" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.4"/>
+  <circle cx="1116" cy="756" r="11" fill="#0078D4"/>
+  <text x="1116" y="760" font-size="11.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">7</text>
+  <text x="1133" y="761" font-size="12.5" font-weight="bold" fill="#1F2937" text-anchor="start">Executes failover</text>
+  <text x="1112" y="781" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">scale DR orders-api</text>
+  <text x="1112" y="796" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">A api → DR APIM IP (TTL 30)</text>
+  <text x="1112" y="811" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">disable AFD origin agw-eus2</text>
+  <rect x="1240" y="489" width="190" height="89" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="1.4"/>
+  <circle cx="1256" cy="506" r="11" fill="#D97706"/>
+  <text x="1256" y="510" font-size="11.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">8</text>
+  <text x="1273" y="511" font-size="12.5" font-weight="bold" fill="#1F2937" text-anchor="start">Verifies</text>
+  <text x="1252" y="531" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">ApiProbe_CL OK from DR</text>
+  <text x="1252" y="546" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">AFD origin agw-cus live</text>
+  <text x="1252" y="561" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">posts incident summary</text>
+  <rect x="1290" y="239" width="175" height="89" rx="8" fill="#FFFFFF" stroke="#15803D" stroke-width="1.4"/>
+  <circle cx="1306" cy="256" r="11" fill="#15803D"/>
+  <text x="1306" y="260" font-size="11.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">9</text>
+  <text x="1323" y="261" font-size="12.5" font-weight="bold" fill="#1F2937" text-anchor="start">Probe recovers</text>
+  <text x="1302" y="281" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">resolves DR APIM IP</text>
+  <text x="1302" y="296" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">BackendRegion = cus</text>
+  <text x="1302" y="311" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">HTTP 200</text>
+  <rect x="1360" y="739" width="190" height="89" rx="8" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.4"/>
+  <circle cx="1376" cy="756" r="11" fill="#0078D4"/>
+  <text x="1376" y="760" font-size="11.5" font-weight="bold" fill="#FFFFFF" text-anchor="middle">10</text>
+  <text x="1393" y="761" font-size="12.5" font-weight="bold" fill="#1F2937" text-anchor="start">Failback</text>
+  <text x="1372" y="781" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">A api → primary APIM IP</text>
+  <text x="1372" y="796" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">then re-enable AFD agw-eus2</text>
+  <text x="1372" y="811" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">DR back to pilot light</text>
+
+  <!-- Sequence arrows -->
+  <path d="M 395 158.5 L 425 158.5 L 425 237" fill="none" stroke="#DC2626" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-red)"/>
+  <path d="M 505 283.5 L 540 283.5 L 540 362" fill="none" stroke="#15803D" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-green)"/>
+  <path d="M 705 408.5 L 740 408.5 L 740 487" fill="none" stroke="#6B7280" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-grey)"/>
+  <path d="M 900 533.5 L 918 533.5" fill="none" stroke="#D97706" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-amber)"/>
+  <path d="M 1120 533.5 L 1150 533.5 L 1150 612" fill="none" stroke="#D97706" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-amber)"/>
+  <path d="M 1190 658.5 L 1220 658.5 L 1220 737" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+  <path d="M 1300 783.5 L 1330 783.5 L 1330 580" fill="none" stroke="#0078D4" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+  <path d="M 1430 533.5 L 1445 533.5 L 1445 330" fill="none" stroke="#15803D" stroke-width="1.6" stroke-dasharray="4 3" stroke-linejoin="round" marker-end="url(#arr-green)"/>
+  <path d="M 1465 283.5 L 1495 283.5 L 1495 737" fill="none" stroke="#0078D4" stroke-width="1.6" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+  <text x="1488" y="410" font-size="11" font-weight="normal" fill="#0078D4" text-anchor="end" font-style="italic">later, operator-led</text>
+
+  <!-- Parallel automatic internet failover -->
+  <rect x="220" y="769" width="560" height="30" rx="6" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1" stroke-dasharray="5 3"/>
+  <text x="232" y="789" font-size="11.5" font-weight="600" fill="#7C3AED" text-anchor="start">In parallel (automatic): AFD probe /health/deep fails → agw-eus2 unhealthy → traffic to agw-cus</text>
+
+  <!-- Time axis -->
+  <path d="M 220 860 L 1555 860" fill="none" stroke="#1F2937" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arr-ink)"/>
+  <path d="M 220 855 L 220 865" stroke="#1F2937" stroke-width="1.5"/>
+  <text x="220" y="882" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">T+0 fault</text>
+  <path d="M 330 855 L 330 865" stroke="#1F2937" stroke-width="1.5"/>
+  <text x="330" y="882" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="middle">~1 min</text>
+  <path d="M 520 855 L 520 865" stroke="#1F2937" stroke-width="1.5"/>
+  <text x="520" y="882" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="middle">~5 min</text>
+  <path d="M 720 855 L 720 865" stroke="#1F2937" stroke-width="1.5"/>
+  <text x="720" y="882" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="middle">~6 min</text>
+  <path d="M 1000 855 L 1000 865" stroke="#1F2937" stroke-width="1.5"/>
+  <text x="1000" y="882" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="middle">approval</text>
+  <path d="M 1240 855 L 1240 865" stroke="#1F2937" stroke-width="1.5"/>
+  <text x="1240" y="882" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="middle">~15 min</text>
+  <path d="M 1360 855 L 1360 865" stroke="#1F2937" stroke-width="1.5"/>
+  <text x="1360" y="882" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="middle">after fault ends</text>
+  <text x="1555" y="900" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="end" font-style="italic">Timings are indicative for the lab; actual detection depends on probe cadence and alert evaluation.</text>
+</svg>

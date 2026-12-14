@@ -1,0 +1,149 @@
+#Requires -Version 7.2
+<#
+.SYNOPSIS
+  End-to-end validation of the DR lab (baseline state). Prints a PASS/FAIL table and exits non-zero on failure.
+
+.DESCRIPTION
+  Checks:
+    - resource groups, both APIM instances (Succeeded), both Container Apps
+    - private DNS: api -> primary APIM IP, api-eus2 / api-cus -> the regional IPs
+    - on-prem VM: api-probe.timer active, internal call 200 (x-apim-region), anonymous call 401
+    - ApiProbe_CL has rows from the last 10 minutes
+    - internet path through Front Door: 200 with token, 401 anonymous (unless internet ingress is off)
+    - dr-lab-* alert rules exist, Chaos experiment exists (if enabled), SRE agents exist (if deployed)
+
+.EXAMPLE
+  ./scripts/validate.ps1
+.EXAMPLE
+  ./scripts/validate.ps1 -SkipVm -SkipInternet
+#>
+[CmdletBinding()]
+param(
+    [switch]$SkipVm,
+    [switch]$SkipInternet,
+    [int]$ProbeMinutes = 10
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\lib\common.ps1"
+. "$PSScriptRoot\lib\runbook.ps1"
+$o = Get-TfOutputs -Refresh
+$results = [System.Collections.Generic.List[object]]::new()
+
+function Test-Check([string]$CheckName, [scriptblock]$CheckBlock) {
+    try {
+        $res = & $CheckBlock
+        $pass = [bool]$res.pass
+        $detail = [string]$res.detail
+    } catch { $pass = $false; $detail = $_.Exception.Message.Split("`n")[0] }
+    $results.Add([pscustomobject]@{ Result = $(if ($pass) { 'PASS' } else { 'FAIL' }); Check = $CheckName; Detail = $detail })
+    if ($pass) { Write-Ok "$CheckName - $detail" } else { Write-Fail "$CheckName - $detail" }
+}
+function New-CheckResult([bool]$Pass, [string]$Detail) { @{ pass = $Pass; detail = $Detail } }
+
+$app = if ($o['aca_app_name']) { $o['aca_app_name'] } else { 'orders-api' }
+$zone = Get-ZoneName $o
+
+Write-Step 'Resources'
+foreach ($k in 'rg_global', 'rg_primary', 'rg_dr', 'rg_onprem') {
+    $rg = Get-RequiredOutput $o $k
+    Test-Check "Resource group $rg" { $e = Invoke-Az @('group', 'exists', '-n', $rg) -Raw; New-CheckResult ($e -eq 'true') "exists=$e" }
+}
+foreach ($p in @(@{ rg = 'rg_primary'; n = 'apim_primary_name' }, @{ rg = 'rg_dr'; n = 'apim_dr_name' })) {
+    $rg = $o[$p.rg]; $name = $o[$p.n]
+    Test-Check "APIM $name" {
+        $a = Invoke-Az @('apim', 'show', '-g', $rg, '-n', $name, '--query', '{s:provisioningState,sku:sku.name,ip:privateIpAddresses[0],vnet:virtualNetworkType}')
+        New-CheckResult ($a.s -eq 'Succeeded' -and $a.vnet -eq 'Internal') "$($a.s), $($a.sku), $($a.vnet), $($a.ip)"
+    }
+}
+foreach ($rgKey in 'rg_primary', 'rg_dr') {
+    $rg = $o[$rgKey]
+    Test-Check "Container App $rg/$app" {
+        $a = Get-AcaStatus $rg $app
+        New-CheckResult ($a.prov -eq 'Succeeded') "$($a.prov), $($a.running), min=$($a.min) max=$($a.max)"
+    }
+}
+
+Write-Step 'Private DNS'
+Test-Check "DNS api.$zone -> primary" {
+    $ip = Get-DnsRecordIp $o 'api'; New-CheckResult ($ip -eq $o['apim_primary_private_ip']) "$ip (expected $($o['apim_primary_private_ip']))"
+}
+Test-Check "DNS api-eus2.$zone" { $ip = Get-DnsRecordIp $o 'api-eus2'; New-CheckResult ($ip -eq $o['apim_primary_private_ip']) "$ip" }
+Test-Check "DNS api-cus.$zone" { $ip = Get-DnsRecordIp $o 'api-cus'; New-CheckResult ($ip -eq $o['apim_dr_private_ip']) "$ip" }
+
+if (-not $SkipVm) {
+    Write-Step 'On-prem VM (run-command)'
+    $apiHost = Get-RequiredOutput $o 'api_hostname'
+    $script = "echo `"##TIMER `$(systemctl is-active api-probe.timer 2>&1)`"`n" +
+    (New-VmApiCallScript -Url "https://$apiHost/orders-api/orders" -Audience $o['api_audience'] -Count 2 -IntervalSeconds 1) + "`n" +
+    (New-VmApiCallScript -Url "https://$apiHost/orders-api/orders" -Anonymous)
+    $vmOut = ''
+    Test-Check 'VM run-command' {
+        $script:vmOut = Invoke-VmRunCommand -ResourceGroup $o['rg_onprem'] -VmName $o['onprem_vm_name'] -Script $script
+        New-CheckResult ([bool]$script:vmOut) 'executed'
+    }
+    $vmOut = $script:vmOut
+    $calls = @(ConvertFrom-VmApiCallOutput $vmOut)
+    Test-Check 'VM api-probe.timer' { $t = Get-VmLineValue $vmOut 'TIMER'; New-CheckResult ($t -eq 'active') $t }
+    Test-Check 'Internal call with token (200)' {
+        $ok = @($calls | Select-Object -First 2 | Where-Object { $_.status -eq 200 -and $_.apim })
+        New-CheckResult ($ok.Count -ge 1) (($calls | Select-Object -First 2 | ForEach-Object { "$($_.status) apim=$($_.apim) backend=$($_.backend) $($_.ms)ms" }) -join '; ')
+    }
+    Test-Check 'Internal call anonymous (401)' {
+        $a = @($calls) | Select-Object -Last 1; New-CheckResult ($calls.Count -ge 3 -and $a.status -eq 401) "$(if ($a) { $a.status })"
+    }
+}
+
+Write-Step "Probe telemetry (last $ProbeMinutes min)"
+Test-Check 'ApiProbe_CL rows' {
+    $rows = @(Get-ProbeSummary $o $ProbeMinutes)
+    $total = ($rows | ForEach-Object { [int]$_['Total'] } | Measure-Object -Sum).Sum
+    New-CheckResult ($total -gt 0) "$total rows; $(($rows | ForEach-Object { "$($_['Target'])=$($_['Ok'])/$($_['Total'])" }) -join ', ')"
+}
+
+if (-not $SkipInternet -and $o['frontdoor_endpoint_hostname']) {
+    Write-Step 'Internet path (Front Door)'
+    $url = "https://$($o['frontdoor_endpoint_hostname'])/orders-api/orders"
+    Test-Check 'Internet call with token (200)' {
+        $tenant = if ($o['tenant_id']) { $o['tenant_id'] } else { (Get-LabState)['tenantId'] }
+        $tok = Get-ClientCredentialsToken -TenantId $tenant -ClientId (Get-RequiredOutput $o 'client_app_id') -Audience (Get-RequiredOutput $o 'api_audience')
+        $c = Invoke-LocalApiCall -Url $url -Token $tok
+        New-CheckResult ($c.status -eq 200 -and $c.apim) "$($c.status) apim=$($c.apim) backend=$($c.backend) $($c.ms)ms $($c.err)"
+    }
+    Test-Check 'Internet call anonymous (401)' { $c = Invoke-LocalApiCall -Url $url; New-CheckResult ($c.status -eq 401) "$($c.status) $($c.err)" }
+    Test-Check 'Front Door origins' {
+        $org = @(Get-AfdOrigins $o)
+        New-CheckResult ($org.Count -ge 2 -and -not @($org | Where-Object { $_.enabledState -ne 'Enabled' }).Count) (($org | ForEach-Object { "$($_.name):p$($_.priority):$($_.enabledState)" }) -join ', ')
+    }
+}
+
+Write-Step 'Alerts, Chaos, SRE agents'
+Test-Check 'dr-lab-* alert rules' {
+    $names = @()
+    $names += @(Invoke-Az @('monitor', 'scheduled-query', 'list', '-g', $o['rg_global'], '--query', '[].name') -AllowFail)
+    $names += @(Invoke-Az @('monitor', 'metrics', 'alert', 'list', '-g', $o['rg_global'], '--query', '[].name') -AllowFail)
+    $names += @(Invoke-Az @('monitor', 'activity-log', 'alert', 'list', '-g', $o['rg_global'], '--query', '[].name') -AllowFail)
+    $lab = @($names | Where-Object { $_ -like 'dr-lab-*' })
+    New-CheckResult ($lab.Count -gt 0) "$($lab.Count): $($lab -join ', ')"
+}
+if ($o['chaos_experiment_id']) {
+    Test-Check 'Chaos experiment' {
+        $e = Invoke-AzRest -Method get -Url "$($o['chaos_experiment_id'])?api-version=2024-01-01"
+        New-CheckResult ([bool]$e) "$($e['name']) ($($e['properties']['provisioningState']))"
+    }
+}
+foreach ($a in 'ops', 'dr') {
+    $id = $o["sre_${a}_agent_id"]
+    if (-not $id) { continue }
+    Test-Check "SRE agent $($o["sre_${a}_agent_name"])" {
+        $r = Invoke-AzRest -Method get -Url "${id}?api-version=2026-01-01"
+        New-CheckResult ([bool]$r) "$($r['properties']['provisioningState']) $($o["sre_${a}_agent_endpoint"])"
+    }
+}
+
+Write-Host ''
+$results | Format-Table -AutoSize -Wrap | Out-String -Width 220 | Write-Host
+$failed = @($results | Where-Object Result -eq 'FAIL').Count
+if ($failed) { Write-Fail "$failed of $($results.Count) checks failed"; exit 1 }
+Write-Ok "All $($results.Count) checks passed"

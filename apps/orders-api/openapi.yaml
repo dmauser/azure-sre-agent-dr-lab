@@ -1,0 +1,37 @@
+openapi: 3.0.1
+info:
+  title: Orders API
+  description: Sample API used by the regional failover lab. Protected by Microsoft Entra ID (app role Orders.Read).
+  version: '1.0'
+servers:
+  - url: https://api.contoso.internal/orders-api
+paths:
+  /orders:
+    get:
+      operationId: listOrders
+      summary: List orders
+      responses:
+        '200':
+          description: Orders, plus the region and version of the backend that served them.
+  /orders/{id}:
+    get:
+      operationId: getOrder
+      summary: Get one order
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The order.
+        '404':
+          description: Not found.
+  /healthz:
+    get:
+      operationId: health
+      summary: Backend health (through APIM, so it exercises the whole path)
+      responses:
+        '200':
+          description: Healthy.

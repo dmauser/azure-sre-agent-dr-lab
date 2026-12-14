@@ -1,0 +1,354 @@
+# Security
+
+This lab is a **demo environment**. It is deliberately simplified so that it deploys in one command, costs as
+little as possible and can be torn down without leftovers. This page explains what is protected, what is not, the
+blast radius of the two Azure SRE Agents and the fault-injection scripts, and — most importantly — which lab
+shortcuts must **not** be copied into production and what to do instead.
+
+> **Use a dedicated, non-production subscription.** All resources are tagged `CostControl=Ignore` and
+> `SecurityControl=Ignore` so that organisational cost/security automation leaves them alone during a demo. Those
+> tags are an exemption, not a security control.
+
+## Contents
+
+- [Threat model](#threat-model)
+- [Network security](#network-security)
+- [Identity and access](#identity-and-access)
+- [Secrets management](#secrets-management)
+- [TLS certificates](#tls-certificates)
+- [Blast radius: what the agents and scripts can touch](#blast-radius-what-the-agents-and-scripts-can-touch)
+- [Lab shortcuts vs production](#lab-shortcuts-vs-production)
+- [Operational guidance](#operational-guidance)
+- [Reporting a problem](#reporting-a-problem)
+
+---
+
+## Threat model
+
+| Asset | Threat | Lab control | Residual risk (lab) |
+|---|---|---|---|
+| Orders API data | Unauthenticated access | Entra ID `validate-jwt` (audience, issuer, app role `Orders.Read`) on both gateways | Sample data only |
+| Internal gateways | Direct access from the internet | APIM in **internal** VNet mode, no public gateway endpoint; NSG allows 443 only from on-prem and the App Gateway subnet | None |
+| Internet origin (App Gateway public IP) | Bypass of Front Door; abuse by another Front Door tenant | NSG allows port 80 only from `AzureFrontDoor.Backend`; `orders-api` policy rejects App-Gateway-sourced calls without this profile's `X-Azure-FDID` | Bearer tokens travel in **cleartext HTTP** between the Front Door POP and the App Gateway (see [H-1](#lab-shortcuts-vs-production)) |
+| Bearer tokens | Theft / replay | Short-lived Entra tokens; HTTPS client → Front Door and App Gateway → APIM | Cleartext hop above; replay possible within token lifetime |
+| Private DNS `api.contoso.internal` | Malicious or accidental redirection | RBAC: only the deployer and (opt-in) the agents' identities can write; agents in Review mode; instructions forbid deletes | A compromised deployer account |
+| Failover decision | False failover on noisy signal | ≥ 2 independent signals, human approval per write, missing telemetry never counts as a signal | Human approves a wrong proposal |
+| Agents | Prompt injection via incident text or HTTP-trigger payload | Read-only roles by default; Review mode; no network write roles; trigger payload treated as data | An approver accepting an unexpected action |
+| Telemetry | Spoofed probe rows / Service Health rows | DCR ingestion requires *Monitoring Metrics Publisher* on the DCR (VM identity + deployer only) | The deployer can inject rows (by design: S02) |
+| Terraform state | Disclosure | Local state, git-ignored | State contains the client secret and connection strings |
+
+Out of scope: denial of service against Front Door, compromise of the deployer's workstation, supply-chain attacks on
+public container images (see L11).
+
+---
+
+## Network security
+
+```mermaid
+flowchart LR
+  subgraph Internet
+    U[Client]
+    AFD[Front Door Standard<br/>HTTPS, managed cert]
+  end
+  subgraph EUS2["vnet-drlab-eus2 10.10.0.0/16"]
+    AGW1[App Gateway<br/>NSG: 80 from AzureFrontDoor.Backend only]
+    APIM1[APIM internal<br/>NSG: 443 from on-prem + AGW subnet]
+    ACA1[Container Apps<br/>internal env]
+  end
+  subgraph CUS["vnet-drlab-cus 10.20.0.0/16"]
+    AGW2[App Gateway]
+    APIM2[APIM internal]
+    ACA2[Container Apps]
+    SRE[snet-sre-agent<br/>10.20.5.0/27]
+  end
+  subgraph ONP["vnet-drlab-onprem 10.0.0.0/16"]
+    VM[Probe VM<br/>no public IP]
+  end
+  U -- HTTPS --> AFD
+  AFD -- "HTTP :80 + X-Azure-FDID<br/>(lab shortcut)" --> AGW1 & AGW2
+  AGW1 -- HTTPS --> APIM1 --> ACA1
+  AGW2 -- HTTPS --> APIM2 --> ACA2
+  VM -- "HTTPS via peering" --> APIM1 & APIM2
+```
+
+| Control | Where | Notes |
+|---|---|---|
+| Internal APIM | `snet-apim` both regions | No public gateway; management endpoint 3443 only from the `ApiManagement` service tag |
+| APIM NSG inbound | `nsg-drlab-apim-*` | 443 from 10.0.0.0/16 (on-prem) and the regional App Gateway subnet; Azure Load Balancer; 3443 from ApiManagement |
+| App Gateway NSG | `nsg-drlab-agw-*` | `allow-frontdoor-http` (AzureFrontDoor.Backend → 80); GatewayManager 65200-65535; AzureLoadBalancer |
+| Front Door ID check | `orders-api` APIM policy | Requests from the App Gateway subnets must carry `X-Azure-FDID` = this profile's id, else **403**. `/health/` and `/health/deep` are exempt (needed by the probes) |
+| Container Apps | Internal environments | Reachable only from inside the regional VNet (APIM) |
+| On-prem VM | `snet-clients` | No public IP, no inbound rules; managed through `az vm run-command` |
+| Peering | on-prem ↔ each region | Stands in for ExpressRoute/VPN; regional VNets are not peered to each other |
+| Fault rules | `chaos-*`, `s05-deny-frontdoor` | Separate NSG rule resources, removed by the reset scripts |
+
+---
+
+## Identity and access
+
+| Principal | Type | Roles (scope) | Purpose |
+|---|---|---|---|
+| Deployer | User | Owner/Contributor + User Access Administrator (subscription); Entra *Application Developer* or equivalent | Terraform, scripts |
+| `drlab-orders-api-<s>` | Entra app | Exposes app role `Orders.Read`; identifier URI `api://<client id>` | Token audience |
+| `drlab-orders-client-<s>` | Entra app + **client secret** | `Orders.Read` | `scripts/call-api.ps1` (internet path) |
+| VM managed identity | User-assigned | `Orders.Read`; *Monitoring Metrics Publisher* on the DCR | Probe + ingestion, no secrets on the VM |
+| APIM system identities | System-assigned | *Key Vault Secrets User* (or certificate get) | Custom-domain certificate |
+| `sre-ops-eus2`, `sre-dr-cus` | UAMI + system identity | Reader, Monitoring Reader, Log Analytics Reader on the 4 lab RGs | Investigation |
+| Same, after `enable-sre-remediation.ps1` | UAMI | Private DNS Zone Contributor (zone); API Management Service Contributor (DR APIM); Contributor (DR Container App; primary Container App = ops only); CDN Profile Contributor (Front Door = DR only) | Approved failover steps |
+
+Principles:
+
+- **Read-only by default.** Write roles are opt-in, narrowly scoped and removable (`-Remove`).
+- **No network write** for the agents: they must fail over *around* an outage, never "fix" it by deleting a fault NSG
+  rule or re-enabling a peering.
+- **Review mode** for both agents: every write is proposed with the exact command, blast radius and rollback, and waits
+  for approval. Autonomous mode is not recommended for routing changes.
+- **A2A is read-only by instruction**: the agents may ask each other questions; incoming A2A requests never trigger
+  writes.
+
+---
+
+## Secrets management
+
+| Secret | Where it exists | How it is handled | Production |
+|---|---|---|---|
+| Client secret of `drlab-orders-client-<s>` | Entra, Terraform state, Terraform output (sensitive) | Read by `call-api.ps1` from `terraform output`; never printed | Certificate credential or workload identity federation |
+| TLS private key (`api.contoso.internal`) | Key Vault | Generated in Key Vault, never exported; APIM reads it with its identity | Enterprise/private CA issued, auto-renewed |
+| App Insights connection string | Terraform state, Container App env | Not a secret in the strict sense, but treat as sensitive | Key Vault reference / managed identity auth |
+| API tokens | Memory only | IMDS (VM) or client credentials; never written to disk or logs | Same |
+| HTTP trigger URL/token | SRE Agent, `.lab-state.json` (trigger id only) | Called with the deployer's Entra token | Store in the ITSM credential store |
+
+`.gitignore` excludes `*.tfstate*`, `*.tfplan`, `tfplan`, `apply.log`, `*.tfvars` (except examples),
+`terraform.auto.tfvars.json`, `.lab-state.json`, `*.pfx` and `*.pem`. The agents' instructions require redacting
+tokens, keys and secrets as `***`.
+
+---
+
+## TLS certificates
+
+| Hop | Certificate | Lab | Production |
+|---|---|---|---|
+| Client → Front Door | Microsoft-managed (`*.azurefd.net`) | ✓ | Custom domain + managed or BYO cert |
+| Front Door → App Gateway | **none (HTTP 80)** | Lab shortcut | HTTPS listener with a public certificate, `certificate_name_check_enabled = true` |
+| App Gateway → APIM | Self-signed `CN=api.contoso.internal` from Key Vault, trusted root on the App Gateway | ✓ | Enterprise/private CA |
+| On-prem → APIM | Same self-signed cert; VM trusts its PEM (`/etc/ssl/lab/ca.pem`) | ✓ | Enterprise CA trusted by all clients |
+
+**Certificate renewal trap (M1).** The lab pins the *leaf* certificate as the trusted root on the App Gateways and the
+VM. Key Vault auto-renews the self-signed certificate (around month 11 of a 12-month validity); APIM picks up the new
+version within 4 hours, but the App Gateways and clients still trust the old leaf → **both regions fail at the same
+time**, which no regional failover can fix. Production: issue the gateway certificate from a private root CA and
+distribute the **root**, so renewals are transparent. The DR readiness task warns from 30 days before expiry.
+
+---
+
+## Blast radius: what the agents and scripts can touch
+
+| Actor | Can | Cannot |
+|---|---|---|
+| `sre-dr-cus` (default) | Read everything in the 4 lab RGs; query Log Analytics; run read-only `az` | Any write |
+| `sre-dr-cus` (+ remediation) | Update the `api` A record; scale the DR Container App; change the DR APIM SKU; enable/disable Front Door origins | Delete DNS records/zones/links (instructions), NSGs, peerings, App Gateways, primary resources |
+| `sre-ops-eus2` (+ remediation) | Scale/update the primary and DR Container Apps; DNS record update; DR APIM | Front Door, network |
+| Scenario scripts | Add/remove the named fault NSG rules; toggle on-prem↔primary peerings; ingest simulated rows; change DR `APP_VERSION`; call the HTTP trigger | Anything outside the lab RGs |
+| `destroy-lab.ps1` | Delete the 4 lab RGs, the Entra apps, purge soft-deleted Key Vault/APIM | Other resources (it matches the lab prefix/suffix only) |
+
+Every Azure write the agents make shows up in the Activity Log under their managed identity.
+
+---
+
+## Lab shortcuts vs production
+
+The table summarises every place where the lab deliberately differs from what you should run in production. The
+numbered items below give the detail.
+
+| # | Area | Lab | Production |
+|---|---|---|---|
+| H-1 | Front Door → origin | HTTP 80, bearer tokens in cleartext, `AzureFrontDoor.Backend` tag (all tenants) + `X-Azure-FDID` policy check | HTTPS listener with a public cert, `HttpsOnly` forwarding, origin name check, **WAF_v2** with an `X-Azure-FDID` custom rule |
+| H-2 | Failback | 10-min Front Door restore delay + runbook disables/enables `agw-eus2` | Same principle: failback is deliberate and coordinated across all paths |
+| L-1 | APIM NSG outbound | Default outbound rules | Explicit outbound rules when a deny-all or UDR to a firewall is used |
+| L-2 | APIM topology | Two standalone **Developer** instances (no SLA, 1 unit), optional promotion to Premium | Premium **multi-region**, or two warm standalone Premium instances with APIOps |
+| L-3 | Zones | None | Zone-redundant AGW, public IPs, APIM, Container Apps |
+| L-4 | WAF | None (App Gateway Standard_v2, Front Door Standard) | AGW WAF_v2 Prevention (DRS 2.1 + bot), Front Door Premium managed rules |
+| L-5 | Global RG / LAW | In Central US (the DR region) | Third region, or per-region workspaces with alerts in both |
+| L-6 | DNS cutover | TTL 30 s, one Linux client | Real RTO is minutes: OS/forwarder caches and pooled connections |
+| L-7 | On-prem connectivity | VNet peering | ExpressRoute/VPN to **both** regions, resolver subnets advertised on both |
+| L-8 | Key Vault | Public network, no purge protection | Purge protection, private endpoints in both regions |
+| L-9 | Outbound internet | Default outbound access | NAT Gateway or firewall/UDR |
+| L-10 | Entra / API policy | Client secret; no rate limit; default timeouts | Certificate or federated credential; `rate-limit-by-key`; `forward-request` timeout + `retry` |
+| L-11 | Images | Floating public tag | Pin by digest; ACR with geo-replication |
+| L-12 | Terraform state | Local | Remote backend in GRS / third-region storage |
+| L-13 | Health endpoints | Anonymous `/health/` returns gateway name and region | Return a status code only |
+| L-14 | Chaos | Experiment lives in East US 2 | Expected; a real outage makes it unavailable too |
+| M-1 | Certificates | Self-signed leaf pinned as trusted root | Private root CA, distribute the root |
+| — | Agent mode | Review | Review for routing changes; Autonomous only for read-only/verify tasks |
+
+### H-1 · HTTPS and origin lock-down between Front Door and App Gateway
+
+The lab sends `Authorization: Bearer …` over **HTTP** from the Front Door POP to the App Gateway public IP — the
+token crosses the public internet unencrypted. The `AzureFrontDoor.Backend` service tag covers **every** Front Door
+profile of every tenant, so the NSG alone does not stop someone else's Front Door from reaching your origin. The lab
+mitigates the second issue with an APIM policy that checks `X-Azure-FDID`; it does not mitigate the first.
+
+Production:
+
+```hcl
+# App Gateway: HTTPS listener with a public certificate from Key Vault (App Gateway UAMI with Key Vault Secrets User)
+frontend_port   { name = "https"  port = 443 }
+ssl_certificate { name = "public" key_vault_secret_id = azurerm_key_vault_certificate.public_api.versionless_secret_id }
+http_listener {
+  name = "https"  frontend_ip_configuration_name = "public"  frontend_port_name = "https"
+  protocol = "Https"  ssl_certificate_name = "public"
+}
+# Front Door
+forwarding_protocol            = "HttpsOnly"   # route
+certificate_name_check_enabled = true          # origin
+# NSG: allow 443 (not 80) from AzureFrontDoor.Backend
+```
+
+```hcl
+# WAF_v2 policy on the App Gateway: only YOUR Front Door profile
+custom_rules {
+  name = "AllowOnlyOurFrontDoor"  priority = 1  rule_type = "MatchRule"  action = "Block"
+  match_conditions {
+    match_variables { variable_name = "RequestHeaders"  selector = "X-Azure-FDID" }
+    operator = "Equal"  negation_condition = true
+    match_values = [azurerm_cdn_frontdoor_profile.lab[0].resource_guid]
+  }
+}
+policy_settings { enabled = true  mode = "Prevention" }
+```
+
+Keep the APIM `X-Azure-FDID` check as defence in depth.
+
+### H-2 · Failback must be deliberate (split-brain)
+
+With an immediate automatic failback, Front Door would return internet traffic to a half-recovered East US 2 while
+`api.contoso.internal` still points at Central US — two regions serving live traffic. Harmless for this stateless
+sample, a data-consistency risk for a real application. The lab therefore:
+
+- sets the origin group restore delay to **10 minutes** (dampens flapping), and
+- has the failover runbook (`scripts/failover.ps1` and the DR agent's `regional-failover` subagent) **disable**
+  origin `agw-eus2` after the internal DNS swap, and the failback runbook re-enable it after DNS is back on the
+  primary. Terraform ignores `enabled`/`priority` on the origins so an apply does not undo it.
+
+### L-1 · Explicit APIM outbound NSG rules
+
+When the APIM subnet has a deny-all outbound rule or a UDR to a firewall (typical in production), add explicit
+outbound rules for the stv2 dependencies:
+
+| Destination service tag | Ports | Why |
+|---|---|---|
+| `Storage` | 443 | Configuration, logs |
+| `Sql` | 1433 | Internal configuration store |
+| `AzureKeyVault` | 443 | Certificates / named values |
+| `AzureMonitor` | 1886, 443 | Diagnostics, metrics |
+| `AzureActiveDirectory` | 443 | `validate-jwt` OpenID configuration |
+| Backend subnet (Container Apps) | 443 | API backends |
+
+Premium with more than one unit also needs intra-subnet TCP 4290 and 6381–6383 (covered by the default
+`AllowVnetInBound` unless you add a deny-all).
+
+### L-2 · APIM topology
+
+Two standalone Developer instances keep the lab cheap and make each region a fully independent failure domain, but
+Developer has no SLA, one unit and no zones. Promoting Developer → Premium during a regional event takes 30–60+
+minutes, causes downtime on that instance and competes for capacity in the paired region with every other customer
+failing over. Production options:
+
+1. **APIM Premium multi-region** — one control plane, gateways in both regions (≥ 2 zone-redundant units each),
+   built-in regional gateway failover via regional endpoints + Front Door/Traffic Manager. The **management plane
+   stays in the primary region**: during its outage you cannot change configuration.
+2. **Two standalone Premium instances** (warm) with configuration synchronised by APIOps — the lab's model at
+   production SKU; fully independent control planes.
+
+See [COST.md](COST.md#production-deltas) for the price of each option.
+
+### L-3 · Zone redundancy
+
+App Gateway `zones = ["1","2","3"]` with `min_capacity ≥ 2`; zonal public IPs; APIM Premium `zones` with
+`capacity ≥ 2`; Container Apps environment `zone_redundancy_enabled = true` (needs a /23 or larger subnet and must be
+set at creation); DNS Private Resolver is zone-resilient by default. Zones protect against datacentre loss — regional
+failover is for region loss; you need both.
+
+### L-4 · Web Application Firewall
+
+App Gateway **WAF_v2** in Prevention mode with the Microsoft Default Rule Set 2.1 and bot protection, and/or Front Door
+**Premium** managed rules (Standard supports custom rules such as rate limits only).
+
+### L-5 · Where monitoring and the control plane live
+
+The lab puts the global resource group (private DNS zone, Log Analytics, alerts, Front Door) in Central US so it
+survives an East US 2 loss. A **Central US** loss would then blind monitoring and block the DNS edit needed for
+failback. Production: a third region for shared monitoring/control resources, or a workspace per region with
+alerts in both. (Private DNS zones and Front Door are global services; their resource-group region only holds
+metadata.)
+
+### L-6 · DNS TTL is not the cutover time
+
+The `api` record has TTL 30 s, but real clients take longer:
+
+- On-prem DNS servers may enforce a minimum TTL or cache negative answers (Windows DNS `MaxCacheTtl`); a Windows
+  conditional forwarder waits 5 s per unresponsive forwarder — list the resolver inbound IPs of **both** regions.
+- HTTP clients keep pooled keep-alive connections to the old IP: set .NET `SocketsHttpHandler.PooledConnectionLifetime`,
+  Java `networkaddress.cache.ttl` (infinite with a SecurityManager) and API-client pool lifetimes to **≤ 60 s**.
+- `systemd-resolved` sticks to the server that last answered until it fails.
+
+Document the realistic RTO for the internal path in **minutes**, and test it with your real client estate.
+
+### L-7 · Real on-prem resolver path
+
+Production uses ExpressRoute/VPN to **both** regions. Advertise the resolver inbound subnets (10.x.4.0/28) on both
+circuits, make sure the hub firewall does not drop DNS to them, and consider DNS forwarding rulesets with outbound
+endpoints for Azure → on-prem name resolution.
+
+### L-8 · Key Vault
+
+`purge_protection_enabled = true`, public network access disabled, private endpoints in **both** regions with the
+trusted-services bypass. APIM refreshes certificates every 4 hours and must reach Key Vault from either region.
+
+### L-9 · Outbound internet access
+
+The lab subnets use default outbound access. It is being retired for new VNets; production should use a NAT Gateway
+or a firewall with UDRs.
+
+### L-10 · Entra ID and API policy
+
+- Replace the client secret with a certificate credential or workload identity federation.
+- Add per-caller throttling: `validate-jwt … output-token-variable-name="jwt"` + `rate-limit-by-key` on the `appid` claim.
+- Add `forward-request timeout` and a `retry` on 5xx in the API policy.
+
+### L-11 · Images
+
+Pin container images by digest and serve them from an Azure Container Registry geo-replicated to both regions, so a
+failover never depends on a single registry region or a mutable tag.
+
+### L-12 · Terraform state
+
+Use a remote backend in a storage account with GRS (or in a third region) so the state survives a regional outage.
+Never commit `terraform.tfstate`, `tfplan` or `apply.log` — they contain the client secret and connection strings.
+
+### L-13 · Health endpoints
+
+`/health/` and `/health/deep` are anonymous because Front Door and App Gateway probes cannot authenticate. They return
+the gateway name and region, which is useful for the demo but discloses topology. Production: return only a status
+code, and keep `certificate_name_check_enabled = true` once the origin is HTTPS.
+
+### L-14 · Chaos experiment location
+
+The Chaos Studio experiment lives in East US 2 because it injects into East US 2. In a real East US 2 outage the
+experiment resource is unavailable too — expected and harmless.
+
+---
+
+## Operational guidance
+
+- Run in a **dedicated subscription**; destroy the lab when idle (`./scripts/destroy-lab.ps1`) — the agents bill
+  until deleted.
+- Grant remediation roles only for the demo (`./scripts/enable-sre-remediation.ps1`) and revoke afterwards (`-Remove`).
+- Keep both agents in **Review** mode. Review the Activity Log for writes by the agent identities after each demo.
+- Do not paste real incident data, customer names or credentials into the agents or the HTTP trigger.
+- Rotate or delete the client secret after the lab (`destroy-lab.ps1` removes the Entra apps).
+
+## Reporting a problem
+
+This is a sample. If you find a security issue in the lab code, open an issue in the repository **without** exploit
+details or secrets, or contact the maintainers privately.

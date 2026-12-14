@@ -1,0 +1,252 @@
+# SRE demo runbook
+
+A 45-minute script to show Azure SRE Agent handling **regional** incidents for an API platform: an internal
+consumer path that needs an explicit failover decision (private DNS) and an internet path that fails over by itself
+(Front Door), with two agents that split application and DR responsibilities.
+
+## Contents
+
+- [Before the demo](#before-the-demo)
+- [Suggested storyline (45 minutes)](#suggested-storyline-45-minutes)
+- [Opening: the platform and the two paths](#opening-the-platform-and-the-two-paths-5-min)
+- [Scenario 04 — DR configuration drift](#scenario-04--dr-configuration-drift-6-min)
+- [Scenario 02 — Service Health advisory](#scenario-02--service-health-advisory-6-min)
+- [Scenario 01 — APIM region outage](#scenario-01--apim-region-outage-12-min)
+- [Scenario 03 — Major incident P1](#scenario-03--major-incident-p1-optional-5-min)
+- [Scenario 05 — Full regional failure](#scenario-05--full-regional-failure-10-min)
+- [Closing the demo](#closing-the-demo-3-min)
+- [If something goes wrong live](#if-something-goes-wrong-live)
+- [Timing reference](#timing-reference)
+
+## Before the demo
+
+**The day before**
+
+```powershell
+./scripts/validate.ps1                      # all PASS
+./scripts/call-api.ps1 -Path both -Count 3  # 200 / East US 2 on both paths
+./scripts/reset-lab.ps1                     # clean baseline
+```
+
+- Run each scenario once end to end (inject → wait for alert → reset). Alerts and agent threads are slower the
+  first time.
+- Check the portal-only steps are done (A2A, VNet integration) — [AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md#4-portal-only-steps).
+- Optionally run `./scripts/enable-sre-remediation.ps1` so the agent can execute the failover after you approve.
+- Make sure the `dr-readiness-daily` task ran today (or run it now) so there is a recent READY report to show.
+
+**One hour before**
+
+| Tab | What |
+|---|---|
+| 1 | <https://sre.azure.com> → `sre-dr-cus` (chat + *Incidents*) |
+| 2 | `sre-ops-eus2` chat |
+| 3 | Log Analytics → saved query: probe success per minute per Target (from `sre-agent/skills/api-probe-analysis.md`) |
+| 4 | Front Door → origin group → origin health |
+| 5 | Private DNS zone `contoso.internal` → record set `api` |
+| 6 | Terminal at repo root (font size up) |
+| 7 | Architecture diagram ([docs/images/architecture.svg](images/architecture.svg)) |
+
+Start a background call loop so the audience can watch responses change region:
+
+```powershell
+while ($true) { ./scripts/call-api.ps1 -Path both -Count 3 -IntervalSeconds 2; Start-Sleep 20 }   # -Count max is 100
+```
+
+### Suggested storyline (45 minutes)
+
+| Time | Segment | Message |
+|---|---|---|
+| 0–5 | Opening | One API, two consumer paths, two regions, two agents |
+| 5–11 | S04 drift | DR fails when you need it if nobody checks — the agent checks every day |
+| 11–17 | S02 advisory | Not every Service Health event is a failover — the agent assesses impact first |
+| 17–29 | **S01 outage** | Internet heals itself, internal does not — the agent proposes and runs the DNS failover |
+| 29–34 | S03 P1 (optional) | ITSM drives the agent — same runbook from a ServiceNow P1 |
+| 34–42 | **S05 region loss** | The DR agent lives in the DR region — it keeps working when East US 2 is gone |
+| 42–45 | Close | Review mode, least privilege, cost, what production looks like |
+
+### Per-scenario flow
+
+For each scenario: **say** what is about to break → **inject** → show the **symptom** (call loop/probe) → show the
+**agent** picking it up → **approve** (if any) → **verify** → **reset** (or keep the failover for the next one).
+
+## Opening: the platform and the two paths (5 min)
+
+Show the architecture diagram.
+
+> "Contoso runs its Orders API behind API Management in East US 2, with a warm standby in Central US. There are two
+> kinds of consumers. Internet partners come through Azure Front Door, which already knows both regions and fails
+> over on health probes. Branch offices and on-prem systems come over private connectivity and use a private DNS
+> name, `api.contoso.internal`. That name points at exactly one region — so somebody has to decide to move it.
+> That somebody is today an on-call engineer at 3 a.m. We'll let an SRE agent do the analysis and the paperwork,
+> and keep the human for the decision."
+
+Show the call loop: both paths answer `x-apim-region: East US 2`.
+
+> "There are two agents. The ops agent in East US 2 handles application problems. The DR agent runs in **Central
+> US** — if it lived in East US 2 it would fail together with what it's supposed to rescue."
+
+## Scenario 04 — DR configuration drift (6 min)
+
+```powershell
+./scenarios/s04-dr-config-drift/inject.ps1     # DR APP_VERSION = 0.9.0-stale
+```
+
+> "A release went to production last week. The DR region was forgotten. Nothing is broken — until the day you fail
+> over and customers get last month's API."
+
+In `sre-dr-cus`: *Builder → Scheduled tasks → dr-readiness-daily → Run now* (or chat *"Run the DR readiness check
+now"*).
+
+Point out in the result: verdict **DEGRADED**, `APP_VERSION` primary `1.0.0` vs DR `0.9.0-stale`, the exact
+`az containerapp update` fix, and everything else green (APIM, cert expiry, TTL 30 s, Front Door origin enabled,
+resolvers).
+
+```powershell
+./scenarios/s04-dr-config-drift/verify.ps1
+./scenarios/s04-dr-config-drift/reset.ps1
+```
+
+## Scenario 02 — Service Health advisory (6 min)
+
+```powershell
+./scenarios/s02-service-health-advisory/inject.ps1
+```
+
+> "Microsoft posts a Service Health incident for API Management in East US 2. Many teams would panic and fail over.
+> Our rule: no failover without confirmed impact from two signals."
+
+Wait for `dr-lab-service-health-eastus2` (1–3 min) → incident thread opens on `sre-dr-cus`.
+
+Expected agent behaviour: reads the event, checks `ApiProbe_CL` (still 100 % success), checks Front Door origins
+(healthy), runs the readiness checks, and concludes **"monitor, prepared, no failover"** with the commands staged.
+
+```powershell
+./scenarios/s02-service-health-advisory/reset.ps1   # posts Resolved
+```
+
+## Scenario 01 — APIM region outage (12 min)
+
+```powershell
+./scenarios/s01-apim-region-outage/inject.ps1       # Chaos Studio: NSG deny on primary APIM subnet
+```
+
+> "Now the East US 2 gateway really is unreachable — both from on-prem and from the regional App Gateway."
+
+Watch the call loop:
+
+- **internet**: a few errors, then `x-apim-region: Central US` within 1–3 minutes — Front Door did it alone.
+- **internal**: failures continue. DNS still says East US 2.
+
+> "This is the key point: the internet path heals itself, the internal path does not."
+
+Alert `dr-lab-api-unreachable-internal` (Sev1) → `sre-dr-cus` opens an investigation with `regional-failover`.
+Walk through the thread:
+
+1. Impact: probe internal failures since HH:MM, internet recovered on Central US.
+2. Second signal: Front Door origin `agw-eus2` unhealthy; primary APIM gateway health failing.
+3. DR readiness: DR APIM healthy, DR app same version, cert valid.
+4. **Proposed plan**: scale DR Container App min replicas to 1, smoke-test the DR gateway, set `api` A record to the
+   DR APIM IP, verify, then disable Front Door origin `agw-eus2` so both paths stay on Central US.
+5. Approve.
+
+> Talk track on the origin toggle: "Front Door would bring internet traffic back by itself ten minutes after East US 2
+> looks healthy — while our on-prem clients are still on Central US. Two regions serving at once is split-brain. So the
+> runbook pins Front Door to DR, and failback moves both paths back together."
+
+If remediation roles are not granted, run the plan yourself — same commands:
+
+```powershell
+./scripts/failover.ps1
+```
+
+Call loop: internal now `x-apim-region: Central US` after ≤ 30 s (TTL). Agent posts the report.
+
+```powershell
+./scenarios/s01-apim-region-outage/verify.ps1
+./scenarios/s01-apim-region-outage/reset.ps1
+./scripts/failback.ps1          # or ask the agent: "Primary has been healthy for 15 minutes, propose failback"
+```
+
+> Talk track on failback: "Failback is a separate decision: primary must be healthy for 15 minutes first. Flapping
+> DNS is worse than staying on DR. Failback swaps DNS back and re-enables the East US 2 origin in Front Door."
+
+## Scenario 03 — Major incident P1 (optional, 5 min)
+
+```powershell
+./scenarios/s03-major-incident-p1/inject.ps1
+```
+
+> "Many organisations declare a major incident in ServiceNow before any alert fires. The ITSM rule calls the DR
+> agent's HTTP trigger with the incident number."
+
+Show the new thread on `sre-dr-cus` with `INC…`, P1, "Orders API", `eastus2`. The agent correlates with probe data
+and Service Health. With no fault injected it reports **no regional evidence, recommend app-level triage** —
+a good moment to show it doesn't fail over just because someone shouted.
+
+Variant: inject S01 first, then S03 → the agent links the P1 to the ongoing regional incident.
+
+## Scenario 05 — Full regional failure (10 min)
+
+```powershell
+./scenarios/s05-full-region-failure/inject.ps1
+```
+
+> "Worst case: East US 2 is gone. Private connectivity to the region is down, Front Door cannot reach the App
+> Gateway, the gateway is dead, Service Health confirms. And — our ops agent lives in East US 2, so pretend it's
+> gone too."
+
+Show (from the call loop and verify):
+
+- internal: connection failures (peering cut),
+- internet: serving from Central US automatically,
+- DNS still resolves — through the **Central US** resolver,
+- multiple alerts → one DR incident thread (merged).
+
+In `sre-dr-cus`, the agent sees ≥ 2 signals immediately (probe + Service Health + origin health), proposes the full
+regional failover (DNS swap, DR scale-up, optional APIM promotion to Premium for capacity), and notes the ops agent is
+unreachable over A2A — it proceeds alone. Approve; verify internal path now answers from Central US.
+
+```powershell
+./scenarios/s05-full-region-failure/verify.ps1
+./scenarios/s05-full-region-failure/reset.ps1
+./scripts/reset-lab.ps1
+```
+
+## Closing the demo (3 min)
+
+- **Review mode**: the agent investigates and prepares, a human approves routing changes.
+- **Least privilege**: read-only by default; opt-in write roles; never network write — it fails over, it does not
+  "undo" the outage.
+- **Placement**: DR orchestrator in the DR region; ops agent can be anywhere.
+- **Production**: HTTPS end to end with a public certificate, WAF, ServiceNow integration, Teams approvals —
+  [SECURITY.md](SECURITY.md).
+- **Cost**: the always-on agent baseline is the largest item after DNS resolvers — [COST.md](COST.md).
+
+### If something goes wrong live
+
+| Problem | Recovery |
+|---|---|
+| Alert is slow (> 5 min) | Show the probe query instead; ask the DR agent directly in chat: *"Investigate dr-lab-api-unreachable-internal"* |
+| No incident thread | Response plan missing → `./scripts/configure-sre-agent.ps1 -Agent dr`; meanwhile use chat |
+| Agent can't execute the plan | Expected without remediation roles — run `./scripts/failover.ps1` and say "this is the step the agent would run" |
+| Front Door doesn't move | Origin probe (`/health/deep`) interval is 15 s, sample size 4 (2 successes required) — wait 2 min; check `agw-eus2` health in the portal |
+| Front Door doesn't move **back** after reset | Expected: 10-min restore delay, and `agw-eus2` stays disabled until failback — run `./scripts/failback.ps1` |
+| Internal path still on East US 2 after failover | DNS TTL 30 s + client cache — wait 30–60 s, re-run call |
+| Chaos experiment fails to start | `./scenarios/s01-apim-region-outage/inject.ps1 -UseScript` |
+| Everything is a mess | `./scripts/reset-lab.ps1` (2–3 min), then `./scripts/validate.ps1` |
+
+## Timing reference
+
+| Event | Typical time |
+|---|---|
+| Probe interval | 30 s |
+| Log Analytics ingestion latency | 1–3 min |
+| `dr-lab-api-unreachable-*` alert after inject | 2–5 min |
+| `dr-lab-service-health-eastus2` after S02 inject | 1–3 min |
+| Alert → agent thread | < 1 min |
+| Agent investigation | 3–6 min |
+| Front Door failover (internet) | 1–3 min |
+| DNS swap visible to on-prem | ≤ 30 s (TTL) |
+| DR Container App scale from 0 → 1 | 30–60 s |
+| APIM Developer → Premium promotion (optional) | 30–45 min — mention, do not run live |
+| `reset-lab.ps1` | 2–3 min |

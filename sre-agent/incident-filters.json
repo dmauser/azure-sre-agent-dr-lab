@@ -1,0 +1,16 @@
+{
+  "$comment": "Incident response plans (Azure Monitor incident platform) per agent. Applied by scripts/configure-sre-agent.ps1: filters listed here are created/updated; every other filter on that agent (including the default 'quickstart' plan) is deleted. {{...}} placeholders are replaced from Terraform outputs. The ops agent has no Azure Monitor incident platform in the lab (in production its incidents come from ServiceNow), so its list is empty.",
+  "dr": [
+    {
+      "name": "dr-lab-regional",
+      "description": "All dr-lab-* Azure Monitor alerts (Sev1/Sev2): API unreachable (internal/internet), Service Health East US 2, Front Door origin degraded, probe telemetry missing.",
+      "titleContains": "dr-lab-",
+      "priorities": [ "Sev1", "Sev2" ],
+      "handlingAgent": "regional-failover",
+      "agentMode": "Review",
+      "isEnabled": true,
+      "maxAutomatedInvestigationAttempts": 1
+    }
+  ],
+  "ops": []
+}

@@ -1,0 +1,57 @@
+#cloud-config
+# Simulated on-premises client: resolves the private API hostname through the
+# DNS Private Resolver inbound endpoints in BOTH Azure regions (like an
+# on-prem conditional forwarder) and runs the synthetic probe every
+# ${probe_interval} seconds.
+package_update: true
+packages:
+  - curl
+  - jq
+  - dnsutils
+
+write_files:
+  - path: /etc/systemd/resolved.conf.d/contoso-internal.conf
+    content: |
+      # Conditional forwarder: only ${zone_name} goes to the Azure resolvers.
+      # Two servers = survives the loss of either region.
+      [Resolve]
+      DNS=${resolver_ips}
+      Domains=~${zone_name}
+  - path: /etc/ssl/lab/ca.pem
+    encoding: b64
+    content: ${ca_pem_b64}
+  - path: /etc/lab/probe.env
+    content: |
+      API_HOSTNAME=${api_hostname}
+      API_AUDIENCE=${api_audience}
+      INTERNET_HOSTNAME=${internet_hostname}
+      DCE_ENDPOINT=${dce_endpoint}
+      DCR_IMMUTABLE_ID=${dcr_immutable_id}
+      IDENTITY_CLIENT_ID=${client_id}
+  - path: /opt/lab/probe.sh
+    permissions: "0755"
+    encoding: b64
+    content: ${probe_b64}
+  - path: /etc/systemd/system/api-probe.service
+    content: |
+      [Unit]
+      Description=Orders API synthetic probe (internal + internet)
+      After=network-online.target
+      [Service]
+      Type=oneshot
+      ExecStart=/opt/lab/probe.sh
+  - path: /etc/systemd/system/api-probe.timer
+    content: |
+      [Unit]
+      Description=Run the Orders API probe every ${probe_interval}s
+      [Timer]
+      OnBootSec=60
+      OnUnitActiveSec=${probe_interval}
+      AccuracySec=1
+      [Install]
+      WantedBy=timers.target
+
+runcmd:
+  - systemctl restart systemd-resolved
+  - systemctl daemon-reload
+  - systemctl enable --now api-probe.timer

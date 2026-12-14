@@ -1,0 +1,20 @@
+.lab-state.json
+.build/
+infra/terraform/.terraform/
+infra/terraform/*.tfstate*
+infra/terraform/.terraform.lock.hcl.bak
+infra/terraform/terraform.auto.tfvars.json
+*.tfplan
+
+# Terraform extras
+**/.terraform/
+infra/terraform/tfplan
+infra/terraform/*.log
+crash.log
+*.tfvars
+!*.tfvars.example
+
+# Node / secrets
+node_modules/
+*.pfx
+*.pem

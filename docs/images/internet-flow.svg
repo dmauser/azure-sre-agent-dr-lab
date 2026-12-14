@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">Internet request path - normal vs failover</title>
+  <desc id="d">Azure Front Door routes to the East US 2 Application Gateway (priority 1). When the primary APIM stops answering the health probe, Front Door marks agw-eus2 unhealthy and sends traffic to agw-cus (priority 2).</desc>
+  <defs>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0078D4"/></marker>
+    <marker id="arrs-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0078D4"/></marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#D97706"/></marker>
+    <marker id="arrs-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#D97706"/></marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#7C3AED"/></marker>
+    <marker id="arrs-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#7C3AED"/></marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#15803D"/></marker>
+    <marker id="arrs-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#15803D"/></marker>
+    <marker id="arr-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6B7280"/></marker>
+    <marker id="arrs-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6B7280"/></marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#DC2626"/></marker>
+    <marker id="arrs-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#DC2626"/></marker>
+    <marker id="arr-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1F2937"/></marker>
+    <marker id="arrs-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1F2937"/></marker>
+  </defs>
+  <rect width="1600" height="900" fill="#F8FAFC"/>
+  <text x="40" y="44" font-size="24" font-weight="bold" fill="#1F2937" text-anchor="start">Internet path — normal vs. failover</text>
+  <text x="40" y="68" font-size="13" font-weight="normal" fill="#4B5563" text-anchor="start">Front Door origin group og-apim  ·  probe /health/deep every 15 s (2 of 4 samples)  ·  restore delay 10 min  ·  no DNS change on this path</text>
+
+  <!-- A  ·  Normal operation -->
+  <rect x="40" y="95" width="750" height="690" rx="12" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.6"/>
+  <text x="60" y="124" font-size="16" font-weight="bold" fill="#0078D4" text-anchor="start">A  ·  Normal operation</text>
+  <rect x="305" y="145" width="220" height="62" rx="7" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.3"/>
+  <rect x="305" y="151" width="4" height="50" rx="2" fill="#7C3AED"/>
+  <rect x="317" y="154" width="30" height="18" rx="4" fill="#7C3AED"/>
+  <text x="332.0" y="167" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">WEB</text>
+  <text x="355" y="168" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">Internet client</text>
+  <text x="319" y="187" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">GET https://&lt;afd-endpoint&gt;/orders</text>
+  <rect x="255" y="245" width="320" height="96" rx="7" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.3"/>
+  <rect x="255" y="251" width="4" height="84" rx="2" fill="#7C3AED"/>
+  <rect x="267" y="254" width="30" height="18" rx="4" fill="#7C3AED"/>
+  <text x="282.0" y="267" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">AFD</text>
+  <text x="305" y="268" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">Azure Front Door Standard</text>
+  <text x="269" y="287" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">og-apim · restore delay 10 min</text>
+  <text x="269" y="302" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">probe GET /health/deep (→ orders-api /healthz)</text>
+  <text x="269" y="317" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">both origins healthy → priority 1 wins</text>
+  <path d="M 415 207 L 415 243" fill="none" stroke="#7C3AED" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+  <rect x="70" y="395" width="325" height="360" rx="10" fill="#F0F7FF" stroke="#0078D4" stroke-width="1.6"/>
+  <text x="86" y="419" font-size="13" font-weight="bold" fill="#0078D4" text-anchor="start">EAST US 2</text>
+  <rect x="260" y="405" width="148" height="20" rx="10" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.2"/>
+  <text x="334" y="419" font-size="11" font-weight="600" fill="#0078D4" text-anchor="middle">agw-eus2 · priority 1</text>
+  <rect x="90" y="440" width="285" height="78" rx="7" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.3"/>
+  <rect x="90" y="446" width="4" height="66" rx="2" fill="#7C3AED"/>
+  <rect x="102" y="449" width="30" height="18" rx="4" fill="#7C3AED"/>
+  <text x="117.0" y="462" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">AGW</text>
+  <text x="140" y="463" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">Application Gateway</text>
+  <text x="104" y="482" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">listener (public IP) ← Front Door</text>
+  <text x="104" y="497" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">backend probe → APIM /health/deep</text>
+  <rect x="90" y="555" width="285" height="78" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.3"/>
+  <rect x="90" y="561" width="4" height="66" rx="2" fill="#0078D4"/>
+  <rect x="102" y="564" width="36" height="18" rx="4" fill="#0078D4"/>
+  <text x="120.0" y="577" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">APIM</text>
+  <text x="146" y="578" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">API Management (internal)</text>
+  <text x="104" y="597" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">X-Azure-FDID check · validate-jwt</text>
+  <text x="104" y="612" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">/health/deep → orders-api /healthz</text>
+  <rect x="90" y="668" width="285" height="70" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.3"/>
+  <rect x="90" y="674" width="4" height="58" rx="2" fill="#0078D4"/>
+  <rect x="102" y="677" width="30" height="18" rx="4" fill="#0078D4"/>
+  <text x="117.0" y="690" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">ACA</text>
+  <text x="140" y="691" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">orders-api</text>
+  <text x="104" y="710" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">Container Apps (internal) · /healthz</text>
+  <path d="M 232 518 L 232 553" fill="none" stroke="#7C3AED" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+  <path d="M 232 633 L 232 666" fill="none" stroke="#7C3AED" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+  <rect x="435" y="395" width="325" height="360" rx="10" fill="#FFF7ED" stroke="#D97706" stroke-width="1.6" stroke-dasharray="6 4"/>
+  <text x="451" y="419" font-size="13" font-weight="bold" fill="#D97706" text-anchor="start">CENTRAL US</text>
+  <rect x="625" y="405" width="142" height="20" rx="10" fill="#FFFFFF" stroke="#D97706" stroke-width="1.2"/>
+  <text x="696" y="419" font-size="11" font-weight="600" fill="#D97706" text-anchor="middle">agw-cus · priority 2</text>
+  <rect x="455" y="440" width="285" height="78" rx="7" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.3"/>
+  <rect x="455" y="446" width="4" height="66" rx="2" fill="#7C3AED"/>
+  <rect x="467" y="449" width="30" height="18" rx="4" fill="#7C3AED"/>
+  <text x="482.0" y="462" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">AGW</text>
+  <text x="505" y="463" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">Application Gateway</text>
+  <text x="469" y="482" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">listener (public IP) ← Front Door</text>
+  <text x="469" y="497" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">backend probe → APIM /health/deep</text>
+  <rect x="455" y="555" width="285" height="78" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.3"/>
+  <rect x="455" y="561" width="4" height="66" rx="2" fill="#0078D4"/>
+  <rect x="467" y="564" width="36" height="18" rx="4" fill="#0078D4"/>
+  <text x="485.0" y="577" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">APIM</text>
+  <text x="511" y="578" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">API Management (internal)</text>
+  <text x="469" y="597" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">X-Azure-FDID check · validate-jwt</text>
+  <text x="469" y="612" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">/health/deep → orders-api /healthz</text>
+  <rect x="455" y="668" width="285" height="70" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.3"/>
+  <rect x="455" y="674" width="4" height="58" rx="2" fill="#0078D4"/>
+  <rect x="467" y="677" width="30" height="18" rx="4" fill="#0078D4"/>
+  <text x="482.0" y="690" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">ACA</text>
+  <text x="505" y="691" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">orders-api</text>
+  <text x="469" y="710" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">Container Apps (internal) · /healthz</text>
+  <path d="M 597 518 L 597 553" fill="none" stroke="#6B7280" stroke-width="1.5" stroke-dasharray="4 4" stroke-linejoin="round"/>
+  <path d="M 597 633 L 597 666" fill="none" stroke="#6B7280" stroke-width="1.5" stroke-dasharray="4 4" stroke-linejoin="round"/>
+  <path d="M 355 341 L 355 370 L 232 370 L 232 438" fill="none" stroke="#7C3AED" stroke-width="2.8" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+  <path d="M 475 341 L 475 370 L 597 370 L 597 438" fill="none" stroke="#6B7280" stroke-width="1.5" stroke-dasharray="4 4" stroke-linejoin="round" marker-end="url(#arr-grey)"/>
+  <text x="589" y="387" font-size="10.5" font-weight="normal" fill="#6B7280" text-anchor="end" font-style="italic">standby (healthy, no traffic)</text>
+
+  <!-- B  ·  Failover: East US 2 APIM unreachable (S01) -->
+  <rect x="810" y="95" width="750" height="690" rx="12" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.6"/>
+  <text x="830" y="124" font-size="16" font-weight="bold" fill="#DC2626" text-anchor="start">B  ·  Failover: East US 2 APIM unreachable (S01)</text>
+  <rect x="1075" y="145" width="220" height="62" rx="7" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.3"/>
+  <rect x="1075" y="151" width="4" height="50" rx="2" fill="#7C3AED"/>
+  <rect x="1087" y="154" width="30" height="18" rx="4" fill="#7C3AED"/>
+  <text x="1102.0" y="167" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">WEB</text>
+  <text x="1125" y="168" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">Internet client</text>
+  <text x="1089" y="187" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">GET https://&lt;afd-endpoint&gt;/orders</text>
+  <rect x="1025" y="245" width="320" height="96" rx="7" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.3"/>
+  <rect x="1025" y="251" width="4" height="84" rx="2" fill="#7C3AED"/>
+  <rect x="1037" y="254" width="30" height="18" rx="4" fill="#7C3AED"/>
+  <text x="1052.0" y="267" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">AFD</text>
+  <text x="1075" y="268" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">Azure Front Door Standard</text>
+  <text x="1039" y="287" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">og-apim · restore delay 10 min</text>
+  <text x="1039" y="302" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">probe GET /health/deep (→ orders-api /healthz)</text>
+  <text x="1039" y="317" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">agw-eus2 unhealthy + disabled → priority 2</text>
+  <path d="M 1185 207 L 1185 243" fill="none" stroke="#7C3AED" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+  <rect x="840" y="395" width="325" height="360" rx="10" fill="#F0F7FF" stroke="#0078D4" stroke-width="1.6" stroke-dasharray="6 4"/>
+  <text x="856" y="419" font-size="13" font-weight="bold" fill="#0078D4" text-anchor="start">EAST US 2</text>
+  <rect x="1030" y="405" width="148" height="20" rx="10" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.2"/>
+  <text x="1104" y="419" font-size="11" font-weight="600" fill="#0078D4" text-anchor="middle">agw-eus2 · priority 1</text>
+  <rect x="860" y="440" width="285" height="78" rx="7" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.3"/>
+  <rect x="860" y="446" width="4" height="66" rx="2" fill="#7C3AED"/>
+  <rect x="872" y="449" width="30" height="18" rx="4" fill="#7C3AED"/>
+  <text x="887.0" y="462" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">AGW</text>
+  <text x="910" y="463" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">Application Gateway</text>
+  <text x="874" y="482" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">listener (public IP) ← Front Door</text>
+  <text x="874" y="497" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">backend probe → APIM /health/deep</text>
+  <rect x="860" y="555" width="285" height="78" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.3"/>
+  <rect x="860" y="561" width="4" height="66" rx="2" fill="#0078D4"/>
+  <rect x="872" y="564" width="36" height="18" rx="4" fill="#0078D4"/>
+  <text x="890.0" y="577" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">APIM</text>
+  <text x="916" y="578" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">API Management (internal)</text>
+  <text x="874" y="597" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">X-Azure-FDID check · validate-jwt</text>
+  <text x="874" y="612" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">/health/deep → orders-api /healthz</text>
+  <rect x="860" y="668" width="285" height="70" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.3"/>
+  <rect x="860" y="674" width="4" height="58" rx="2" fill="#0078D4"/>
+  <rect x="872" y="677" width="30" height="18" rx="4" fill="#0078D4"/>
+  <text x="887.0" y="690" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">ACA</text>
+  <text x="910" y="691" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">orders-api</text>
+  <text x="874" y="710" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">Container Apps (internal) · /healthz</text>
+  <path d="M 1002 518 L 1002 553" fill="none" stroke="#6B7280" stroke-width="1.5" stroke-dasharray="4 4" stroke-linejoin="round"/>
+  <path d="M 1002 633 L 1002 666" fill="none" stroke="#6B7280" stroke-width="1.5" stroke-dasharray="4 4" stroke-linejoin="round"/>
+  <rect x="860" y="530" width="285" height="18" rx="4" fill="#FEE2E2" stroke="#DC2626" stroke-width="1"/>
+  <text x="1002" y="543" font-size="10.5" font-weight="600" fill="#DC2626" text-anchor="middle">NSG deny (Chaos Studio) — probe fails</text>
+  <polygon points="1136.0,548.0 1128.0,561.0 1134.0,561.0 1131.0,572.0 1141.0,557.0 1135.0,557.0 1139.0,548.0" fill="#DC2626" stroke="#FFFFFF" stroke-width="0.8"/>
+  <g stroke="#DC2626" stroke-width="4" stroke-linecap="round"><path d="M 990 404 l 20 20 M 1010 404 l -20 20"/></g>
+  <rect x="1205" y="395" width="325" height="360" rx="10" fill="#FFF7ED" stroke="#D97706" stroke-width="1.6"/>
+  <text x="1221" y="419" font-size="13" font-weight="bold" fill="#D97706" text-anchor="start">CENTRAL US</text>
+  <rect x="1395" y="405" width="142" height="20" rx="10" fill="#FFFFFF" stroke="#D97706" stroke-width="1.2"/>
+  <text x="1466" y="419" font-size="11" font-weight="600" fill="#D97706" text-anchor="middle">agw-cus · priority 2</text>
+  <rect x="1225" y="440" width="285" height="78" rx="7" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.3"/>
+  <rect x="1225" y="446" width="4" height="66" rx="2" fill="#7C3AED"/>
+  <rect x="1237" y="449" width="30" height="18" rx="4" fill="#7C3AED"/>
+  <text x="1252.0" y="462" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">AGW</text>
+  <text x="1275" y="463" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">Application Gateway</text>
+  <text x="1239" y="482" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">listener (public IP) ← Front Door</text>
+  <text x="1239" y="497" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">backend probe → APIM /health/deep</text>
+  <rect x="1225" y="555" width="285" height="78" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.3"/>
+  <rect x="1225" y="561" width="4" height="66" rx="2" fill="#0078D4"/>
+  <rect x="1237" y="564" width="36" height="18" rx="4" fill="#0078D4"/>
+  <text x="1255.0" y="577" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">APIM</text>
+  <text x="1281" y="578" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">API Management (internal)</text>
+  <text x="1239" y="597" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">X-Azure-FDID check · validate-jwt</text>
+  <text x="1239" y="612" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">/health/deep → orders-api /healthz</text>
+  <rect x="1225" y="668" width="285" height="70" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.3"/>
+  <rect x="1225" y="674" width="4" height="58" rx="2" fill="#0078D4"/>
+  <rect x="1237" y="677" width="30" height="18" rx="4" fill="#0078D4"/>
+  <text x="1252.0" y="690" font-size="10" font-weight="bold" fill="#FFFFFF" text-anchor="middle">ACA</text>
+  <text x="1275" y="691" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">orders-api</text>
+  <text x="1239" y="710" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">Container Apps (internal) · /healthz</text>
+  <path d="M 1367 518 L 1367 553" fill="none" stroke="#7C3AED" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+  <path d="M 1367 633 L 1367 666" fill="none" stroke="#7C3AED" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+  <path d="M 1125 341 L 1125 370 L 1002 370 L 1002 438" fill="none" stroke="#DC2626" stroke-width="1.6" stroke-dasharray="3 4" stroke-linejoin="round" marker-end="url(#arr-red)"/>
+  <path d="M 1245 341 L 1245 370 L 1367 370 L 1367 438" fill="none" stroke="#7C3AED" stroke-width="2.8" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+  <text x="1010" y="387" font-size="10.5" font-weight="normal" fill="#DC2626" text-anchor="start" font-style="italic">probe fails → unhealthy → runbook disables origin</text>
+
+  <!-- Footer notes and legend -->
+  <rect x="40" y="797" width="1520" height="96" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+  <path d="M 60 826 L 104 826" stroke="#7C3AED" stroke-width="2.5" marker-end="url(#arr-purple)"/>
+  <text x="116" y="830" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="start">Live request path</text>
+  <path d="M 60 852 L 104 852" stroke="#6B7280" stroke-width="2.5" stroke-dasharray="4 4" marker-end="url(#arr-grey)"/>
+  <text x="116" y="856" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="start">Standby / no traffic</text>
+  <path d="M 330 826 L 374 826" stroke="#DC2626" stroke-width="2.5" stroke-dasharray="3 4" marker-end="url(#arr-red)"/>
+  <text x="386" y="830" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="start">Failed health probe</text>
+  <polygon points="340.4,842.0 334.0,852.4 338.8,852.4 336.4,861.2 344.4,849.2 339.6,849.2 342.8,842.0" fill="#DC2626" stroke="#FFFFFF" stroke-width="0.8"/>
+  <text x="386" y="856" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="start">Injected fault (S01)</text>
+  <text x="640" y="817" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">• Failover is automatic: Front Door stops using agw-eus2 once /health/deep fails (backend checked end to end).</text>
+  <text x="640" y="836" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">• The DR runbook then disables origin agw-eus2, so it cannot flap back; failback re-enables it after the DNS swap back.</text>
+  <text x="640" y="855" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">• Restore delay 10 min: a recovered origin must stay healthy for 10 min before it receives traffic again.</text>
+  <text x="640" y="874" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">• APIM rejects AGW-sourced requests without the lab's X-Azure-FDID header, so AGW public IPs can't bypass Front Door.</text>
+</svg>

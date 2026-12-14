@@ -1,0 +1,84 @@
+---
+name: dr-lab-context
+description: Environment facts for the Contoso Orders API regional failover lab (topology, names, regions, consumer paths, what failover means).
+---
+
+## Environment: Contoso Orders API, two regions, two consumer paths
+
+Contoso publishes the **Orders API** through **Azure API Management (APIM) in internal VNet mode**,
+one independent APIM per region, each in front of an **Azure Container Apps** backend.
+
+| Role | Region | Resource group | APIM (private IP) | Container app |
+|---|---|---|---|---|
+| **Primary** | East US 2 (`eastus2`) | `{{rg_primary}}` | `{{apim_primary_name}}` (`{{apim_primary_private_ip}}`) | `orders-api` in `cae-{{prefix}}-eus2` (min replicas 1) |
+| **DR** (pilot light) | Central US (`centralus`) | `{{rg_dr}}` | `{{apim_dr_name}}` (`{{apim_dr_private_ip}}`) | `orders-api` in `cae-{{prefix}}-cus` (min replicas **0**) |
+| Global / shared | Central US | `{{rg_global}}` | Private DNS zone `contoso.internal`, Log Analytics `{{law_name}}`, App Insights `{{appinsights_name}}`, Key Vault `{{key_vault_name}}`, Front Door `{{frontdoor_profile_name}}`, alert rules `dr-lab-*` | |
+| Simulated on-premises | West US 3 | `{{rg_onprem}}` | VM `{{onprem_vm_name}}` (no public IP), VNet `{{onprem_vnet_name}}` 10.0.0.0/16 | |
+
+Subscription: `{{subscription_id}}`. **Always pass `--subscription {{subscription_id}}` to every `az` command.**
+
+- VNets: `{{primary_vnet_name}}` 10.10.0.0/16 (APIM subnet 10.10.1.0/24, App Gateway subnet 10.10.6.0/24),
+  `{{dr_vnet_name}}` 10.20.0.0/16 (APIM 10.20.1.0/24, App Gateway 10.20.6.0/24, SRE Agent subnet 10.20.5.0/27).
+  The on-prem VNet is peered to both regions (`onprem-to-eus2`, `onprem-to-cus`, `eus2-to-onprem`, `cus-to-onprem`).
+- Both APIMs expose the same APIs: `orders-api` (path `/orders-api`, Entra ID `validate-jwt`, audience
+  `{{api_audience}}`, app role `Orders.Read`) and `gateway-health` (path `/health/`, anonymous, returns
+  `{"status","gateway","region","role"}` from the gateway itself).
+- Every APIM response carries `x-apim-region` (APIM region display name, e.g. `East US 2`); the backend adds
+  `x-backend-region` (e.g. `eastus2`) and `x-app-version`.
+- The container apps read env vars `REGION`, `REGION_ROLE` (`primary`|`dr`), `APP_VERSION` (baseline `1.0.0`), `PORT` 8080.
+- TLS: one self-signed certificate `api-gateway-tls` (CN `api.contoso.internal`) in Key Vault `{{key_vault_name}}`,
+  bound to both gateways. Clients trust it through `/etc/ssl/lab/ca.pem` on the on-prem VM.
+
+### Two consumer paths
+
+1. **Internal / on-premises** — the on-prem VM resolves `api.contoso.internal` through **DNS Private Resolver
+   inbound endpoints in both regions** (`dnspr-{{prefix}}-eus2`, `dnspr-{{prefix}}-cus`; systemd-resolved routes
+   `~contoso.internal` to both). The private DNS zone `contoso.internal` (in `{{rg_global}}`) holds:
+   - `api` A record, **TTL 30**, pointing at the **active** APIM private IP (normally `{{apim_primary_private_ip}}`)
+   - `api-eus2` → `{{apim_primary_private_ip}}`, `api-cus` → `{{apim_dr_private_ip}}` (fixed, per-gateway names)
+2. **Internet** — Azure Front Door Standard endpoint `https://{{frontdoor_endpoint_hostname}}` → origin group
+   `og-apim` with origins `agw-eus2` (priority 1) and `agw-cus` (priority 2) → regional **Application Gateway
+   Standard_v2** (`{{agw_primary_name}}` / `{{agw_dr_name}}`, HTTP 80, NSG allows only `AzureFrontDoor.Backend`)
+   → HTTPS to the regional APIM private IP with host `api.contoso.internal`. Front Door and the App Gateways
+   health-probe the anonymous **deep** endpoint `/health/deep` (APIM calls the regional backend `/healthz`), so an
+   origin goes unhealthy when either the regional gateway or the regional backend is down. Front Door probes every
+   15 s; a recovered origin gets traffic back only after a **10-minute restore delay**. The `orders-api` policy
+   rejects (403) App-Gateway-sourced requests whose `X-Azure-FDID` header is not this Front Door profile.
+
+### What "failover" means in this lab
+
+| Path | How it fails over | Your job |
+|---|---|---|
+| **Internet** | **Automatic.** Front Door marks `agw-eus2` unhealthy and sends traffic to `agw-cus`. Failback is dampened by the 10-min restore delay. | **Verify, correlate and report.** The only allowed Front Door write is the runbook step: after an approved internal failover set origin `agw-eus2` to `Disabled` (keeps both paths in Central US — no split-brain); re-enable it during approved failback. |
+| **Internal** | **Manual, human-approved.** (1) scale the DR container app to min replicas 1, (2) smoke-test the DR gateway, (3) **update** the `api` A record to `{{apim_dr_private_ip}}`, (4) disable Front Door origin `agw-eus2`. Optional: promote DR APIM Developer → Premium (30–60+ min, only on explicit request). | Propose the runbook (subagent `regional-failover`), execute each step only after approval. |
+
+### Agents
+
+| Agent | Region | Role |
+|---|---|---|
+| `{{sre_ops_agent_name}}` | East US 2 | Application/workload agent: 5xx, latency, revisions, app config. In production it receives ServiceNow incidents. |
+| `{{sre_dr_agent_name}}` | Central US | DR orchestrator: owns `dr-lab-*` Azure Monitor alerts, the P1 major-incident HTTP trigger, the daily DR readiness task and the failover/failback runbook. Survives the loss of East US 2. |
+
+The agents can consult each other through Agent-to-Agent (A2A, tool `RemoteAgent`). Incoming A2A work is
+**read-only**: never ask the other agent to change anything. If the other agent is unreachable during a
+regional event, record that as a signal (East US 2 may be down) and continue alone.
+
+### Where the evidence is (Log Analytics `{{law_name}}`, customer id `{{law_customer_id}}`)
+
+- `ApiProbe_CL` — synthetic probe from the on-prem VM every 30 s, both paths: `Target` (`internal`|`internet`),
+  `Url`, `Status` (HTTP code, **0 = connection failure**), `LatencyMs`, `ApimRegion`, `BackendRegion`,
+  `AppVersion`, `ResolvedIp` (internal path: what `api.contoso.internal` resolved to), `Source`, `Error`.
+- `SimulatedServiceHealth_CL` — simulated Service Health events: `TrackingId`, `Region`, `Services`,
+  `Status` (`Active`|`Resolved`), `Severity` (`Incident`|`Advisory`), `Title`, `Description`.
+- `AppAvailabilityResults` in `{{appinsights_name}}` — availability test `avail-internet-health` on
+  `https://{{frontdoor_endpoint_hostname}}/health/`.
+- Front Door metric `OriginHealthPercentage` (dimension `Origin`) on `{{frontdoor_profile_name}}`.
+- Diagnostic logs (diagnostic settings → `{{law_name}}`): APIM `ApiManagementGatewayLogs`, App Gateway access/health
+  logs, Front Door `FrontDoorAccessLog` / `FrontDoorHealthProbeLog` (in `AzureDiagnostics` or resource-specific
+  tables), Container Apps `ContainerAppConsoleLogs_CL` / `ContainerAppSystemLogs_CL`.
+- Alert rules (all in `{{rg_global}}`): `dr-lab-api-unreachable-internal` (Sev1), `dr-lab-api-unreachable-internet` (Sev2),
+  `dr-lab-service-health-eastus2` (Sev1), `dr-lab-internet-origin-degraded` (Sev2), `dr-lab-probe-telemetry-missing`
+  (Sev2 — no `ApiProbe_CL` rows for 10 min: a monitoring blind spot, never a failover signal on its own),
+  `dr-lab-real-service-health`.
+- The on-prem VM has no public IP: run commands on it with `az vm run-command invoke -g {{rg_onprem}} -n {{onprem_vm_name}}
+  --command-id RunShellScript --scripts "..." --subscription {{subscription_id}}` (the probe is `api-probe.timer`, script `/opt/lab/probe.sh`).

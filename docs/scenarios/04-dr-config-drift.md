@@ -1,0 +1,181 @@
+# Scenario 04 — DR configuration drift
+
+| | |
+|---|---|
+| **ID** | 04 |
+| **Category** | Readiness |
+| **Severity** | Failover blocker (no alert) |
+| **Fault** | DR Container App `orders-api` (`rg-drlab-dr-cus`) env var `APP_VERSION` set to `0.9.0-stale`; primary runs `1.0.0` |
+| **Detection** | Scheduled task `dr-readiness-daily` (13:00 UTC) on `sre-dr-cus` → subagent `dr-readiness`, or on request |
+| **Time to symptom** | None for users — until you fail over |
+| **Handled by** | `sre-dr-cus` → `dr-readiness` |
+| **Scripts** | [`scenarios/s04-dr-config-drift/`](../../scenarios/s04-dr-config-drift/) |
+
+---
+
+## The story
+
+A hotfix was rushed to East US 2 during last week's incident. Nobody updated Central US. The standby is "green" —
+it starts, answers `/healthz`, Front Door's probe is happy — but it would serve an older build the moment Contoso
+fails over. This is the failure mode that turns a 10-minute regional failover into a two-hour outage.
+
+DR that is not continuously verified is not DR. The DR agent runs a readiness check every day and on demand, and
+treats version drift as a **blocker** that must be resolved before (or explicitly accepted during) a failover.
+
+---
+
+## Architecture involved
+
+```mermaid
+flowchart LR
+  INJ[inject.ps1] -->|APP_VERSION=0.9.0-stale| ACA2[orders-api · Central US]
+  ACA1[orders-api · East US 2<br/>APP_VERSION=1.0.0]
+  SCH[[dr-readiness-daily<br/>13:00 UTC]] --> DR[sre-dr-cus · dr-readiness]
+  DR -->|az containerapp show| ACA1 & ACA2
+  DR --> KV[Key Vault cert expiry]
+  DR --> DNS[DNS TTL / record]
+  DR --> AFD[Front Door agw-cus enabled]
+  DR --> APIM2[DR APIM + /health/deep]
+  DR --> R[Readiness report<br/>NOT READY · blocker: version drift]
+  R -.during S01/S05.-> FO[regional-failover warns before DNS swap]
+```
+
+---
+
+## How to activate
+
+```powershell
+./scenarios/s04-dr-config-drift/inject.ps1                           # 0.9.0-stale
+./scenarios/s04-dr-config-drift/inject.ps1 -StaleVersion 0.8.1
+```
+
+A new revision is created on the DR app. Because DR normally runs at `min-replicas 0`, nothing user-visible
+happens; the internet path shows the stale version only if traffic is already in Central US.
+
+---
+
+## Expected symptoms
+
+| Where | What you see |
+|---|---|
+| `verify.ps1` | Primary `1.0.0` vs DR `0.9.0-stale` |
+| `ApiProbe_CL.AppVersion` | Still `1.0.0` (primary serves) — drift is invisible to the probe |
+| Readiness report | **Not ready** — APP_VERSION drift |
+
+---
+
+## Expected alert
+
+None. This is intentionally caught by the **scheduled readiness task**, not by an alert. To demo it immediately, ask
+the agent (prompt below) or run the scheduled task now from the portal (**Scheduled tasks → dr-readiness-daily → Run**).
+
+---
+
+## Investigation clues
+
+```powershell
+$o = terraform -chdir=infra/terraform output -json | ConvertFrom-Json
+foreach ($rg in $o.rg_primary.value, $o.rg_dr.value) {
+  az containerapp show -n orders-api -g $rg `
+    --query "{rg:resourceGroup, rev:properties.latestRevisionName, ver:properties.template.containers[0].env[?name=='APP_VERSION'].value | [0]}" -o json
+}
+az containerapp revision list -n orders-api -g $o.rg_dr.value --query "[].{n:name,created:properties.createdTime,active:properties.active}" -o table
+```
+
+```kusto
+ApiProbe_CL
+| where TimeGenerated > ago(1h)
+| summarize Versions = make_set(AppVersion) by BackendRegion
+```
+
+---
+
+## Expected classification
+
+**DR readiness: NOT READY — configuration drift** (severity: failover blocker). Not an incident; no customer impact.
+
+---
+
+## Expected agent behaviour and remediation
+
+1. Reports both versions, the DR revision name and when it was created.
+2. Marks readiness **Not ready** with a specific blocker, and lists all other checks (pass/fail).
+3. Proposes (Review mode) aligning DR:
+   `az containerapp update -n orders-api -g rg-drlab-dr-cus --set-env-vars APP_VERSION=1.0.0`
+   — in production: redeploy the same image digest via the pipeline rather than patching the app.
+4. If a failover is requested while drift exists (S04 + S01), `regional-failover` **warns before the DNS swap** and
+   asks for explicit acceptance or alignment first.
+
+### Expected agent output (illustrative)
+
+```text
+DR readiness — Contoso Orders API — NOT READY
+
+| Check                          | Result | Detail                                  |
+|--------------------------------|--------|-----------------------------------------|
+| DR APIM gateway                | PASS   | Succeeded, /health/deep 200             |
+| APP_VERSION parity             | FAIL   | primary 1.0.0, DR 0.9.0-stale           |
+| Key Vault certificate expiry   | PASS   | > 30 days                               |
+| DNS TTL api.contoso.internal   | PASS   | 30 s                                    |
+| Front Door origins             | PASS   | agw-eus2 P1 enabled, agw-cus P2 enabled |
+| DNS resolvers                  | PASS   | both inbound endpoints answer           |
+| Fault artifacts                | PASS   | no chaos-* / s05-* rules                |
+
+Blocker: failing over now would serve an older version.
+Fix (Review): az containerapp update -n orders-api -g rg-drlab-dr-cus --set-env-vars APP_VERSION=1.0.0
+```
+
+---
+
+## How to verify
+
+```powershell
+./scenarios/s04-dr-config-drift/verify.ps1
+```
+
+| Check | Expected after fix |
+|---|---|
+| APP_VERSION | Equal in both regions |
+| Readiness | Ready |
+
+## How to reset
+
+```powershell
+./scenarios/s04-dr-config-drift/reset.ps1      # restores the primary version on DR
+```
+
+Manual equivalent:
+
+```powershell
+$o = (Get-Content .lab-state.json | ConvertFrom-Json).tf
+$v = az containerapp show -g $o.rg_primary -n $o.aca_app_name --subscription $o.subscription_id `
+  --query "properties.template.containers[0].env[?name=='APP_VERSION'].value | [0]" -o tsv
+az containerapp update -g $o.rg_dr -n $o.aca_app_name --set-env-vars "APP_VERSION=$v" --subscription $o.subscription_id
+```
+
+## Safety limits
+
+| Limit | Value |
+|---|---|
+| Change | One env var on the DR app (new revision) |
+| User impact | None while primary is active |
+
+---
+
+## Suggested SRE Agent prompts
+
+```text
+Run the DR readiness check now. Would a failover to Central US be safe right now?
+```
+
+```text
+Compare the primary and DR orders-api configuration and list any drift.
+```
+
+## Success criteria
+
+- Drift detected with both version values and the DR revision cited.
+- Readiness reported as **Not ready** with a single clear blocker.
+- Fix proposed (not executed) with exact command; S04 + S01 combined: failover warning before DNS swap.
+
+[← 03](03-major-incident-p1.md) · [Index](README.md) · [05 →](05-full-region-failure.md)

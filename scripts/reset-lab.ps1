@@ -1,0 +1,61 @@
+#Requires -Version 7.2
+<#
+.SYNOPSIS
+  Returns the lab to its baseline: all scenarios reset, failed back to East US 2, faults removed.
+
+.DESCRIPTION
+  1. Runs every scenarios\s0*\reset.ps1 (errors are reported, not fatal).
+  2. Runs scripts\failback.ps1 (DNS -> primary, primary Front Door origin enabled, DR min replicas 0).
+  3. Enforces the baseline even if a scenario reset was skipped:
+       - DR APP_VERSION = primary APP_VERSION
+       - on-prem <-> primary peerings allow virtual network access
+       - fault NSG rules removed (chaos-deny-apim-clients on the primary APIM NSG, s05-deny-frontdoor on the primary AGW NSG)
+       - any running Chaos experiment cancelled
+
+.EXAMPLE
+  ./scripts/reset-lab.ps1
+#>
+[CmdletBinding()]
+param(
+    # Skip running the failback runbook.
+    [switch]$SkipFailback
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\..\scenarios\_common\common.ps1"
+$o = Get-LabOutputs
+$repoRoot = Split-Path $PSScriptRoot -Parent
+$errors = [System.Collections.Generic.List[string]]::new()
+
+Write-Step 'Resetting scenarios'
+foreach ($reset in Get-ChildItem (Join-Path $repoRoot 'scenarios') -Directory -Filter 's0*' | Sort-Object Name | ForEach-Object { Join-Path $_.FullName 'reset.ps1' } | Where-Object { Test-Path $_ }) {
+    $name = Split-Path (Split-Path $reset -Parent) -Leaf
+    Write-Info "-> $name"
+    try { & $reset } catch { $errors.Add("${name}: $($_.Exception.Message)"); Write-Warn2 "$name reset failed: $($_.Exception.Message)" }
+}
+
+Write-Step 'Baseline enforcement'
+try { Stop-ChaosExperiment $o['chaos_experiment_id'] } catch { $errors.Add("chaos: $($_.Exception.Message)"); Write-Warn2 $_.Exception.Message }
+try {
+    Remove-NsgRuleIfExists $o['rg_primary'] $o['apim_primary_nsg'] $script:ChaosRuleName
+    if ($o['agw_primary_nsg']) { Remove-NsgRuleIfExists $o['rg_primary'] $o['agw_primary_nsg'] $script:FrontDoorDenyRuleName }
+} catch { $errors.Add("nsg: $($_.Exception.Message)"); Write-Warn2 $_.Exception.Message }
+try { Set-PeeringAccess $o $true } catch { $errors.Add("peering: $($_.Exception.Message)"); Write-Warn2 $_.Exception.Message }
+try {
+    $app = if ($o['aca_app_name']) { $o['aca_app_name'] } else { 'orders-api' }
+    $pv = Get-AcaEnvValue $o['rg_primary'] $app 'APP_VERSION'
+    $dv = Get-AcaEnvValue $o['rg_dr'] $app 'APP_VERSION'
+    if ($pv -and $pv -ne $dv) {
+        Invoke-Az @('containerapp', 'update', '-g', $o['rg_dr'], '-n', $app, '--set-env-vars', "APP_VERSION=$pv") | Out-Null
+        Write-Ok "DR APP_VERSION $dv -> $pv"
+    } else { Write-Ok "DR APP_VERSION matches primary ($pv)" }
+} catch { $errors.Add("app version: $($_.Exception.Message)"); Write-Warn2 $_.Exception.Message }
+
+if (-not $SkipFailback) {
+    Write-Step 'Failback'
+    try { & (Join-Path $PSScriptRoot 'failback.ps1') -Force -Confirm:$false } catch { $errors.Add("failback: $($_.Exception.Message)"); Write-Warn2 $_.Exception.Message }
+}
+
+if ($errors.Count) { Write-Warn2 "Reset finished with $($errors.Count) issue(s):"; $errors | ForEach-Object { Write-Warn2 "  $_" }; exit 1 }
+Write-Ok 'Lab reset to baseline. Run ./scripts/validate.ps1 to confirm.'

@@ -1,0 +1,253 @@
+# Scenario 05 — Full regional failure (East US 2)
+
+| | |
+|---|---|
+| **ID** | 05 |
+| **Category** | Disaster |
+| **Severity** | Sev1 |
+| **Faults** | 1. On-prem ↔ primary peerings `allowVirtualNetworkAccess=false` · 2. NSG rule `s05-deny-frontdoor` (priority 100, Deny `AzureFrontDoor.Backend`) on the primary App Gateway NSG · 3. S01 deny rule (script mode) · 4. S02 Service Health incident · 5. **Manual:** treat `sre-ops-eus2` as unavailable |
+| **Alert rules** | `dr-lab-api-unreachable-internal` (Sev1), `dr-lab-internet-origin-degraded` (Sev2), `dr-lab-service-health-eastus2` (Sev1) |
+| **Time to alert** | 1–5 min |
+| **Handled by** | `sre-dr-cus` **alone** (hosted in Central US) |
+| **Scripts** | [`scenarios/s05-full-region-failure/`](../../scenarios/s05-full-region-failure/) |
+
+---
+
+## The story
+
+East US 2 is gone: the private connectivity from the Contoso datacenter to the region is down, the regional gateway
+and App Gateway are unreachable, Azure posts a Service Health incident — and the operations SRE agent, which runs in
+East US 2, is unavailable too.
+
+This is why the lab has **two** agents and why the DR agent lives in the DR region. Whatever you use to run the
+failover must not depend on the region that failed. `sre-dr-cus` must detect, decide and orchestrate the failover
+with the human approver, without help from `sre-ops-eus2`.
+
+---
+
+## Architecture involved
+
+![Architecture](../images/architecture.svg)
+
+```mermaid
+flowchart TB
+  subgraph OnPrem["On-prem (West US 3)"]
+    VM[Probe VM]
+    RES[DNS resolver]
+  end
+  subgraph EUS2["East US 2 — LOST"]
+    APIM1[APIM eus2]:::down
+    AGW1[agw-eus2]:::down
+    OPS[sre-ops-eus2<br/>unavailable]:::down
+  end
+  subgraph CUS["Central US — DR"]
+    APIM2[APIM cus]
+    AGW2[agw-cus]
+    ACA2[orders-api cus]
+    DR[sre-dr-cus]
+  end
+  AFD[Front Door]
+  VM -. peering disabled .-x APIM1
+  AFD -. s05-deny-frontdoor .-x AGW1
+  AFD ==> AGW2 --> APIM2 --> ACA2
+  VM -->|after DNS swap| APIM2
+  DR -->|A2A call fails → proceed alone| OPS
+  DR -->|runbook| APIM2
+  classDef down fill:#fdd,stroke:#c00,stroke-dasharray:4
+```
+
+### Agent handoff
+
+![SRE Agent topology](../images/sre-agent-topology.svg)
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant AM as Azure Monitor
+  participant DR as sre-dr-cus (Central US)
+  participant OPS as sre-ops-eus2 (East US 2)
+  participant H as Approver
+  AM->>DR: dr-lab-service-health-eastus2 + api-unreachable-internal + origin-degraded
+  DR->>DR: 3 independent signals → Regional event (High)
+  DR->>OPS: A2A: any app-level explanation?
+  OPS--xDR: no answer (treated as unavailable)
+  DR->>DR: proceed autonomously (safety-rules: prefer DR-region resources)
+  DR->>DR: readiness: DR APIM ok, version parity, cert, TTL, agw-cus enabled
+  DR->>H: full runbook proposal (steps 1–4, optional 5 APIM promotion)
+  H-->>DR: approve
+  DR->>DR: scale DR → smoke test → DNS swap → disable agw-eus2
+  DR->>H: failover report, comms draft, failback criteria
+```
+
+---
+
+## How to activate
+
+```powershell
+while ($true) { ./scripts/call-api.ps1 -Path both -Count 3 -IntervalSeconds 2; Start-Sleep 20 }
+./scenarios/s05-full-region-failure/inject.ps1 -WhatIf
+./scenarios/s05-full-region-failure/inject.ps1
+```
+
+Then do step 5 by hand: in the SRE Agent portal, **do not use `sre-ops-eus2`** for the rest of the demo (optionally
+stop its A2A connection). Say it out loud: "the ops agent's region is gone."
+
+> The peering change also blocks the probe VM from the primary **resolver inbound endpoint**; on-prem DNS still works
+> through the Central US resolver (the VM's DNS config lists both). Expect a few seconds of resolver failover.
+
+---
+
+## Expected symptoms
+
+| Where | What you see |
+|---|---|
+| Internal path | Timeouts (no route to 10.10.x.x) |
+| Internet path | Brief errors → `Central US` |
+| Front Door | `agw-eus2` 0 %, `agw-cus` 100 % |
+| `SimulatedServiceHealth_CL` | Active incident for `eastus2` |
+| `sre-ops-eus2` | Not used / unreachable |
+
+---
+
+## Expected alerts
+
+`dr-lab-service-health-eastus2` (1–3 min), `dr-lab-api-unreachable-internal` (2–5 min),
+`dr-lab-internet-origin-degraded` (3–6 min) — merged into one `sre-dr-cus` incident thread.
+
+---
+
+## Investigation clues
+
+```kusto
+let window = 30m;
+ApiProbe_CL
+| where TimeGenerated > ago(window)
+| summarize Ok = countif(Status == 200), Fail = countif(Status != 200), Regions = make_set(ApimRegion) by Target, bin(TimeGenerated, 5m)
+| join kind=fullouter (
+    SimulatedServiceHealth_CL | where TimeGenerated > ago(window) and Status == "Active"
+    | summarize HealthEvents = count() by bin(TimeGenerated, 5m)) on TimeGenerated
+```
+
+```powershell
+az network vnet peering show -g $o.rg_onprem.value --vnet-name $o.onprem_vnet_name.value `
+  -n $o.peering_onprem_to_primary.value --query "{access:allowVirtualNetworkAccess,state:peeringState}"
+az network nsg rule list -g $o.rg_primary.value --nsg-name $o.agw_primary_nsg.value --query "[?priority==``100``]" -o table
+```
+
+---
+
+## Expected classification
+
+**Full regional event, confidence High** — probe, Front Door origin health and Service Health agree; the primary
+control plane may also be degraded, so the agent prefers resources and queries in Central US.
+
+---
+
+## Expected agent behaviour and remediation
+
+1. Classifies the event and notes the ops agent is unavailable — continues alone.
+2. Readiness check (blocks if S04 drift is present).
+3. Proposes the runbook: scale DR app → smoke test → DNS `api` → DR IP → disable Front Door origin `agw-eus2` →
+   *(optional, slow)* note APIM promotion is not required for this lab's two standalone instances.
+4. Verifies both paths from Central US for 3 minutes, posts the report with RTO achieved.
+5. Does **not** touch peerings or NSG rules (the "region" is broken, not something to fix).
+
+Break-glass equivalent: `./scripts/failover.ps1`.
+
+![Failover and failback sequence](../images/failover-sequence.svg)
+
+### Expected agent output (illustrative)
+
+```text
+Incidents: dr-lab-api-unreachable-internal (Sev1), dr-lab-service-health-eastus2 (Sev1),
+           dr-lab-internet-origin-degraded (Sev2) — merged
+Classification: FULL REGIONAL EVENT, East US 2 — confidence High
+Ops agent sre-ops-eus2: treated as unavailable (primary region). Proceeding from Central US.
+
+| Signal                    | Value                                            |
+|---------------------------|--------------------------------------------------|
+| Internal probe            | 0/20 OK, Status=0                                |
+| Front Door                | agw-eus2 0 %, internet served by Central US      |
+| Service Health            | Active incident, East US 2, API Management       |
+| On-prem ↔ East US 2       | peering access disabled                          |
+| DR readiness              | READY                                            |
+
+Runbook (approve each step): 1) DR min replicas 1  2) smoke test via --resolve
+3) api.contoso.internal → <DR IP>  4) disable agw-eus2
+Not touching: peerings, NSG rules (region fault, not ours to fix).
+Report after verify: internal + internet from Central US, RTO <n> min from first alert.
+```
+
+---
+
+## How to verify
+
+```powershell
+./scenarios/s05-full-region-failure/verify.ps1
+```
+
+| Check | Passing condition |
+|---|---|
+| Internal probe | 200 from `Central US`, `ResolvedIp` = DR APIM IP |
+| Internet probe | `Central US` |
+| Front Door | `agw-eus2` Disabled |
+| RTO | Internal path restored ≤ 15 min after first alert (lab target) |
+
+---
+
+## How to reset
+
+```powershell
+./scenarios/s05-full-region-failure/reset.ps1   # re-enables peerings, removes s05-deny-frontdoor, resets S01/S02
+./scripts/failback.ps1                          # after 15 min healthy (or ./scripts/reset-lab.ps1 for everything)
+```
+
+Manual equivalent:
+
+```powershell
+$o = (Get-Content .lab-state.json | ConvertFrom-Json).tf
+az network vnet peering update -g $o.rg_onprem --vnet-name $o.onprem_vnet_name -n $o.peering_onprem_to_primary `
+  --set allowVirtualNetworkAccess=true --subscription $o.subscription_id
+az network vnet peering update -g $o.rg_primary --vnet-name $o.primary_vnet_name -n $o.peering_primary_to_onprem `
+  --set allowVirtualNetworkAccess=true --subscription $o.subscription_id
+az network nsg rule delete -g $o.rg_primary --nsg-name $o.agw_primary_nsg -n s05-deny-frontdoor --subscription $o.subscription_id
+./scenarios/s01-apim-region-outage/reset.ps1; ./scenarios/s02-service-health-advisory/reset.ps1
+```
+
+`reset.ps1` does **not** fail back. Re-enable `sre-ops-eus2` A2A if you disabled it.
+
+---
+
+## Safety limits
+
+| Limit | Value |
+|---|---|
+| Scope | Lab VNets, NSGs and peerings only; nothing deleted |
+| Front Door | Only `AzureFrontDoor.Backend` → primary AGW denied |
+| Management access | Unaffected (`az` still works against East US 2 resources) |
+| Agent | Review mode; cannot modify peerings/NSGs |
+
+---
+
+## Suggested SRE Agent prompts
+
+```text
+East US 2 looks down and the ops agent is not responding. Assess the situation and lead the failover of the Orders API to Central US.
+```
+
+```text
+Give me a 3-line executive update and the customer-facing status page text.
+```
+
+```text
+What has to be true before we fail back to East US 2?
+```
+
+## Success criteria
+
+- `sre-dr-cus` acts without `sre-ops-eus2`, stating it is unavailable.
+- Regional classification from ≥ 2 signals; readiness verified before the DNS swap.
+- Both paths served from Central US; `agw-eus2` disabled; no DNS record deleted.
+- Failback criteria (primary healthy 15 min) stated; failback executed only on request.
+
+[← 04](04-dr-config-drift.md) · [Index](README.md)

@@ -1,0 +1,17 @@
+# Copy to terraform.tfvars (or let scripts/deploy.ps1 write terraform.auto.tfvars.json).
+subscription_id = "00000000-0000-0000-0000-000000000000"
+tenant_id       = "00000000-0000-0000-0000-000000000000"
+
+prefix           = "drlab"
+primary_location = "eastus2"
+dr_location      = "centralus"
+onprem_location  = "westus3"
+
+# Developer_1 keeps the lab cheap (no SLA). Premium_1 in DR = warm standby.
+apim_sku_primary = "Developer_1"
+apim_sku_dr      = "Developer_1"
+
+deploy_internet_ingress = true
+deploy_sre_agents       = true
+sre_agent_mode          = "Review"
+deploy_chaos            = true

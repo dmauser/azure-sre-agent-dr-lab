@@ -1,0 +1,278 @@
+# Troubleshooting
+
+Start with `./scripts/validate.ps1` — it prints a PASS/FAIL table covering resource groups, APIM, Container Apps,
+DNS, the probe VM, `ApiProbe_CL`, the internet path, alert rules, Chaos and the agents. Most rows below map to one
+of its checks.
+
+## Contents
+
+- [Deployment](#deployment)
+- [Internal path (on-prem → private DNS → APIM)](#internal-path-on-prem--private-dns--apim)
+- [Internet path (Front Door → App Gateway → APIM)](#internet-path-front-door--app-gateway--apim)
+- [Probe and telemetry](#probe-and-telemetry)
+- [Alerts](#alerts)
+- [SRE Agents](#sre-agents)
+- [Failover and failback](#failover-and-failback)
+- [Scenarios](#scenarios)
+- [Complete reset](#complete-reset)
+- [Collecting diagnostics](#collecting-diagnostics)
+
+## Deployment
+
+### Terraform errors
+
+| Error | Cause | Fix |
+|---|---|---|
+| `Insufficient privileges` from `azuread_application` | Account cannot create app registrations | *Application Developer* role, or deploy with another account |
+| `ServiceAlreadyExistsInSoftDeletedState` (APIM) | Redeploy right after destroy | `az apim deletedservice purge --service-name <n> --location <region> --subscription <sub>` |
+| `VaultAlreadyExists` / soft-deleted vault | Same | `az keyvault purge -n <kv> --subscription <sub>` (destroy-lab.ps1 does this unless `-SkipPurge`) |
+| APIM `ActivationFailed`, `InvalidSubnet` | NSG rules missing / policy denies them | Rules `allow-apim-management` (ApiManagement:3443) and `allow-azure-lb` (6390) must exist on `nsg-apim-*` |
+| APIM create exceeds 2 h | Platform delay | Re-run `./scripts/deploy.ps1`; Terraform picks up the existing service |
+| `RequestDisallowedByPolicy` | Subscription policy (tags, public IPs, regions) | Check the policy; the lab tags everything `CostControl/SecurityControl=Ignore` |
+| `Microsoft.App/agents` not registered / location not available | SRE Agent preview access | `-SkipSreAgents` or choose supported regions |
+| Provider registration pending | First use of `Microsoft.Chaos` / `Microsoft.Cdn` | Wait 2–5 minutes, re-run |
+
+### Deployment finishes but validate fails
+
+Allow 10 minutes after the first deployment: APIM custom-domain binding, App Gateway backend health, cloud-init on
+the VM and the first Log Analytics ingestion all lag a few minutes behind `terraform apply`.
+
+## Internal path (on-prem → private DNS → APIM)
+
+### `api.contoso.internal` does not resolve on the VM
+
+```powershell
+$o = (Get-Content .lab-state.json | ConvertFrom-Json).tf
+az vm run-command invoke -g $o.rg_onprem -n $o.onprem_vm_name --command-id RunShellScript `
+  --scripts "resolvectl status | head -30; resolvectl query api.contoso.internal" --subscription $o.subscription_id
+```
+
+| Finding | Fix |
+|---|---|
+| No DNS servers / Azure default 168.63.129.16 only | The on-prem VNet DNS servers must be the two resolver inbound IPs; re-run `terraform apply` and restart the VM |
+| `NXDOMAIN` | Zone `contoso.internal` not linked to the regional VNets, or record `api` deleted — check the zone |
+| Times out on one resolver | Peering to that region down (expected during S05 for East US 2) — the other resolver answers |
+
+### TLS errors (`curl: (60) SSL certificate problem`)
+
+The probe trusts the lab CA at `/etc/ssl/lab/ca.pem`. If the Key Vault certificate was regenerated, the CA changed:
+re-run `terraform apply` (re-renders cloud-init/run-command that refreshes the CA) or copy `terraform output -raw
+api_ca_pem` to the VM.
+
+### `401` on the internal path
+
+| Cause | Check |
+|---|---|
+| Token audience wrong | `/etc/lab/probe.env` `API_AUDIENCE` must equal `terraform output api_audience` |
+| VM identity lacks the app role `Orders.Read` | Entra → Enterprise apps → `drlab-orders-api-<s>` → Users and groups |
+| Calling without a token | `call-api.ps1 -Anonymous` returns 401 by design |
+| Probe rows with `401` only from the VM | IMDS returned no token and `probe.sh` still called the API (no empty-token guard). Check `systemctl status api-probe.timer` and `/opt/lab/probe.sh` on the VM (via run-command); it clears when the managed identity endpoint answers again. Can trip `dr-lab-api-unreachable-internal`; the agents classify 401 as identity, not regional |
+
+### `Status = 0` in `ApiProbe_CL`
+
+Connection failure: no TCP to APIM (NSG deny in S01/S05, peering cut, APIM down). Check NSG `nsg-drlab-apim-eus2` for
+`chaos-deny-apim-clients` (script injection) or `chaos-deny-apim-clientsFakeRule` (Chaos Studio appends `FakeRule`)
+and peering state.
+
+### Front Door returns 502 from some locations only during S01
+
+Each Front Door POP probes origins independently. Until a POP has collected enough failed probes it keeps routing to
+`agw-eus2` and returns 502, while other POPs already serve Central US. Wait a few minutes; compare `x-azure-ref` values.
+
+## Internet path (Front Door → App Gateway → APIM)
+
+### Front Door returns 502/503/504
+
+| Check | Command |
+|---|---|
+| Origin health | Portal → Front Door → origin group `og-apim` → *Origin health*, or metric `OriginHealthPercentage` |
+| App Gateway backend health | `az network application-gateway show-backend-health -g <rg> -n <agw> --subscription <sub>` |
+| AGW NSG | `allow-frontdoor-http`, `GatewayManager` (65200-65535) and `AzureLoadBalancer` rules must exist; `s05-deny-frontdoor` only during S05 |
+
+App Gateway backend unhealthy reasons:
+
+- probe path `/health/deep` must return 200 from APIM — it returns **503 when the regional backend** (`orders-api`
+  `/healthz`) does not answer, so check the Container App too;
+- the backend hostname must be `api.contoso.internal` and the AGW must trust the lab CA (trusted root certificate);
+- the AGW subnet resolves the private zone through the VNet link.
+
+### Front Door answers 403 with healthy origins
+
+The `orders-api` policy rejects requests from the App Gateway subnets whose `X-Azure-FDID` header does not equal this
+lab's Front Door profile id (`az afd profile show -g <rg_global> -n <profile> --query frontDoorId -o tsv`). Expected
+when calling an App Gateway public IP directly; through Front Door it means the policy's FDID value is stale (re-apply
+Terraform after recreating the profile). `/health/` and `/health/deep` are not subject to the check.
+
+### Front Door does not fail over
+
+- Health probes run every **15 s**, sample size 4, 2 successes required → allow 1–2 minutes.
+- Both origins must be **enabled**; `agw-cus` priority 2.
+- The probe is the deep check, so a dead backend **does** move traffic. If it does not, check that the origin group
+  probe path is `/health/deep` (`az afd origin-group show … --query healthProbeSettings`).
+- Front Door health-probe results are in Log Analytics (`AzureDiagnostics`, `Category == "FrontDoorHealthProbeLog"`).
+
+### Front Door answers 200 but from the wrong region after reset
+
+- Front Door returns to priority 1 only after the **10-minute restore delay** once `agw-eus2` is healthy again.
+- If a failover ran (`failover.ps1` or the agent runbook), `agw-eus2` is **disabled** on purpose (split-brain guard)
+  and stays on Central US until `failback.ps1` (or the agent's approved failback) re-enables it. `reset-lab.ps1`
+  includes the failback.
+- Check: `az afd origin list -g <rg_global> --profile-name <profile> --origin-group-name og-apim --query "[].{n:name,e:enabledState}" -o table`.
+
+## Probe and telemetry
+
+### No rows in `ApiProbe_CL`
+
+```powershell
+az vm run-command invoke -g $o.rg_onprem -n $o.onprem_vm_name --command-id RunShellScript `
+  --scripts "systemctl status api-probe.timer --no-pager; journalctl -u api-probe --since -10min --no-pager | tail -40" `
+  --subscription $o.subscription_id
+```
+
+| Finding | Fix |
+|---|---|
+| Timer inactive | `systemctl enable --now api-probe.timer` (cloud-init may still be running — `cloud-init status`) |
+| `403` from the ingestion endpoint | VM identity lacks *Monitoring Metrics Publisher* on the DCR — wait for propagation, re-apply |
+| `404`/`InvalidStream` | DCR immutable id or stream name mismatch in `/etc/lab/probe.env` — re-apply Terraform |
+| Rows arrive late | Normal ingestion latency is 1–3 min |
+
+### App Insights has no requests from orders-api
+
+The connection string is set on the Container Apps; check `APPLICATIONINSIGHTS_CONNECTION_STRING` in the env and
+that the revision restarted.
+
+## Alerts
+
+### Alerts take long or never fire
+
+| Alert | Requirement |
+|---|---|
+| `dr-lab-api-unreachable-internal` / `-internet` | ≥ 50 % non-200 for that Target in a 5-minute bin; evaluates every minute → 2–5 min |
+| `dr-lab-service-health-eastus2` | A `SimulatedServiceHealth_CL` row with status Active for eastus2 in the last 15 min |
+| `dr-lab-internet-origin-degraded` | `OriginHealthPercentage` < 90 over 5 min |
+| `dr-lab-probe-telemetry-missing` | Fires when `ApiProbe_CL` has < 1 row in 10 min (every 5 min). If it fires, fix the probe first (section above) — the API alerts above cannot fire without probe rows |
+
+### Diagnostic log tables are empty
+
+Diagnostic settings (APIM, App Gateway, Front Door → LAW) take 5–15 min to deliver the first rows. APIM and App
+Gateway write resource-specific tables (`ApiManagementGatewayLogs`, `AGWAccessLogs`); Front Door writes to
+`AzureDiagnostics`. Container Apps logs come from the environment's workspace binding (`ContainerAppConsoleLogs_CL`,
+`ContainerAppSystemLogs_CL`), not from a diagnostic setting. `az monitor diagnostic-settings list --resource <id>`
+shows what is configured.
+
+Check fired alerts:
+
+```powershell
+az monitor alert-management alert list --subscription $o.subscription_id --query "[?contains(name,'dr-lab-')]" -o table
+```
+
+If ingestion is fine but nothing fires, open the alert rule → *Preview* the query; the rule's managed identity needs
+*Log Analytics Reader* on the workspace.
+
+## SRE Agents
+
+### 401/403 from the agent data plane (configure script)
+
+- You need **SRE Agent Administrator** on the agent (Terraform assigns it to the deployer; propagation ≤ 5 min).
+- Token audience: `Get-SreToken` requests `https://azuresre.ai/.default`; ensure `az login` is in the lab tenant.
+
+### Alert fired but no investigation on the DR agent
+
+1. `sre-dr-cus` → *Incident platform* is **Azure Monitor** (Terraform `incidentManagementConfiguration`).
+2. *Incident response plans* contains `dr-lab-regional`, enabled, Sev1/Sev2, title contains `dr-lab-`.
+3. The alert rule lives in a managed resource group (`rg-drlab-global`).
+4. The incident may have been merged into an open thread — check existing threads.
+5. Re-apply: `./scripts/configure-sre-agent.ps1 -Agent dr`.
+
+### HTTP trigger missing or failing
+
+- The configure script creates it best effort; if it printed portal steps, follow them
+  ([AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md#5-http-trigger-p1-major-incident)).
+- `simulate-major-incident.ps1` 401/403 → caller needs *SRE Agent Standard User*.
+- 404 → trigger id in `.lab-state.json` is stale; pass `-TriggerId` or re-run the configure script.
+
+### A2A calls fail
+
+| Symptom | Fix |
+|---|---|
+| `RemoteAgent` tool rejected by `-EnableA2ATool` | A2A preview not enabled on both agents |
+| Ops agent "cannot reach dr-agent" | Outgoing connection endpoint must be `sre_dr_agent_endpoint`; incoming connection on DR must list the ops principal |
+| 403 from DR agent | The ops principal lacks *SRE Agent Agent-to-Agent Caller* on `sre-dr-cus` |
+| During S05 | Expected — the ops agent is treated as unavailable |
+
+### Agent proposes a fix but execution fails with AuthorizationFailed
+
+Expected without remediation roles. Run `./scripts/enable-sre-remediation.ps1`, or execute the equivalent
+`./scripts/failover.ps1` yourself.
+
+### Agent cannot resolve or call `api.contoso.internal`
+
+VNet integration of `sre-dr-cus` into `snet-sre-agent` (10.20.5.0/27) is a portal step. Without it the agent uses
+Azure APIs, Log Analytics and the VM run-command smoke test instead.
+
+## Failover and failback
+
+| Symptom | Cause / fix |
+|---|---|
+| On-prem still reaches East US 2 after failover | DNS TTL 30 s + resolver cache — wait 60 s; `resolvectl flush-caches` on the VM |
+| DR answers 503 right after failover | DR Container App scaling from 0 — runbook sets min replicas 1 first; wait 60 s |
+| DR answers an old `x-app-version` | S04 drift not reset — `./scenarios/s04-dr-config-drift/reset.ps1` |
+| `failback.ps1` refuses | Primary not healthy yet; use `-Force` only when you know it is |
+| Re-running `deploy.ps1` after failover | Safe: Terraform ignores the `api` record value and APIM SKU |
+| APIM promotion stuck "Updating" | Developer → Premium takes 30–45 min; do not start a second operation |
+
+## Scenarios
+
+### Inject fails with 409 / experiment already running
+
+```powershell
+az rest --method post --url "$($o.chaos_experiment_id)/cancel?api-version=2024-01-01"
+./scenarios/s01-apim-region-outage/reset.ps1
+```
+
+### Chaos experiment fails to start
+
+The experiment's identity needs *Network Contributor* on the primary APIM NSG and the target/capability must be
+enabled. Use `./scenarios/s01-apim-region-outage/inject.ps1 -UseScript` (same NSG rule, no Chaos Studio).
+
+### Verify shows the fault still active after reset
+
+- NSG rule propagation: 30–60 s.
+- Peering re-enable (S05): 1–2 min.
+- Probe/alerts lag 2–5 min; alerts auto-resolve after the condition clears.
+
+## Complete reset
+
+```powershell
+./scripts/reset-lab.ps1          # all scenario resets + failback + baseline enforcement
+./scripts/validate.ps1
+
+# Still wrong? Re-apply over the top (idempotent):
+./scripts/deploy.ps1 -AutoApprove
+
+# Last resort:
+./scripts/destroy-lab.ps1 -Force
+./scripts/deploy.ps1 -AutoApprove
+```
+
+## Collecting diagnostics
+
+```powershell
+$o = (Get-Content .lab-state.json | ConvertFrom-Json).tf
+./scripts/validate.ps1 *> validate.log
+az network private-dns record-set a list -g $o.rg_global -z $o.dns_zone_name --subscription $o.subscription_id -o table
+az network nsg rule list -g $o.rg_primary --nsg-name $o.apim_primary_nsg --subscription $o.subscription_id -o table
+az network vnet peering list -g $o.rg_onprem --vnet-name $o.onprem_vnet_name --subscription $o.subscription_id `
+  --query "[].{name:name, state:peeringState, access:allowVirtualNetworkAccess}" -o table
+az containerapp show -g $o.rg_dr -n $o.aca_app_name --subscription $o.subscription_id `
+  --query "{min:properties.template.scale.minReplicas, env:properties.template.containers[0].env}"
+```
+
+KQL for the last hour of probe results:
+
+```kusto
+ApiProbe_CL
+| where TimeGenerated > ago(1h)
+| summarize Total = count(), Ok = countif(Status == 200) by Target, ApimRegion, bin(TimeGenerated, 5m)
+| order by TimeGenerated desc
+```

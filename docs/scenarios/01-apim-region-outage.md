@@ -1,0 +1,263 @@
+# Scenario 01 — APIM region outage (East US 2)
+
+| | |
+|---|---|
+| **ID** | 01 |
+| **Category** | Availability |
+| **Severity** | Sev1 |
+| **Fault** | Chaos Studio NSG fault: deny rule `chaos-deny-apim-clients` (priority 100) on `nsg-drlab-apim-eus2`, sources 10.0.0.0/16 (on-prem) + 10.10.6.0/24 (primary App Gateway subnet) |
+| **Alert rules** | `dr-lab-api-unreachable-internal` (Sev1), `dr-lab-internet-origin-degraded` (Sev2); `dr-lab-api-unreachable-internet` (Sev2) only if the internet blip lasts a full 5-min bin |
+| **Time to symptom** | Immediate (internal); 30–90 s until Front Door moves the internet path |
+| **Time to alert** | 2–5 min |
+| **Handled by** | `sre-dr-cus` → subagent `regional-failover` (response plan `dr-lab-regional`) |
+| **Scripts** | [`scenarios/s01-apim-region-outage/`](../../scenarios/s01-apim-region-outage/) |
+
+---
+
+## The story
+
+The East US 2 API gateway stops answering. Nothing is deleted and the APIM resource still reports `Succeeded` — the
+gateway is simply unreachable from its clients, as in a zonal/regional networking incident.
+
+Internet customers barely notice: Front Door's deep health probe fails on `agw-eus2` and traffic moves to Central US
+by itself. On-premises clients, however, resolve `api.contoso.internal` through private DNS — and that record still
+points at East US 2. **The internet path heals itself; the internal path does not.** Someone has to decide to fail over
+and swap DNS. That someone is the DR agent, with a human approving.
+
+---
+
+## Architecture involved
+
+```mermaid
+flowchart LR
+  CH[Chaos Studio experiment<br/>NSG fault, 30 min] -->|deny 10.0.0.0/16, 10.10.6.0/24| NSG[nsg-drlab-apim-eus2]
+  NSG -.blocks.-> APIM1[APIM East US 2<br/>10.10.1.x]
+  VM[Probe VM on-prem] -->|api.contoso.internal → 10.10.1.x| APIM1
+  AFD[Front Door] -->|/health/deep fails| AGW1[agw-eus2] -->|blocked| APIM1
+  AFD ==>|automatic| AGW2[agw-cus] --> APIM2[APIM Central US] --> ACA2[orders-api cus]
+  VM -.after DNS swap.-> APIM2
+  VM --> LAW[(ApiProbe_CL)] --> AL[dr-lab-api-unreachable-internal]
+  AFD --> M[OriginHealthPercentage] --> AL2[dr-lab-internet-origin-degraded]
+  AL & AL2 --> DR[sre-dr-cus · regional-failover]
+  DR -->|approved| RB[warm DR · smoke test · DNS swap · disable agw-eus2]
+```
+
+### Failover sequence
+
+![Failover and failback sequence](../images/failover-sequence.svg)
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as Chaos Studio
+  participant P as Probe VM
+  participant F as Front Door
+  participant AM as Azure Monitor
+  participant DR as sre-dr-cus
+  participant H as Approver
+  C->>C: start experiment (deny rule on primary APIM NSG)
+  P-xP: internal calls time out (Status 0)
+  F->>F: /health/deep on agw-eus2 fails (2 of 4)
+  F-->>P: internet calls served by Central US
+  AM->>DR: dr-lab-api-unreachable-internal (Sev1)
+  DR->>DR: triage: probe + origin health + deny rule + Service Health
+  DR->>H: Regional event (High). Proposed runbook 1–4
+  H-->>DR: approve each step
+  DR->>DR: scale DR app → 1, smoke test via --resolve, update A record, disable agw-eus2
+  P-->>P: internal served by Central US (≤ 30 s TTL)
+  DR->>H: failover report + failback criteria
+```
+
+---
+
+## How to activate
+
+```powershell
+while ($true) { ./scripts/call-api.ps1 -Path both -Count 3 -IntervalSeconds 2; Start-Sleep 20 }   # second terminal, keep visible
+./scenarios/s01-apim-region-outage/inject.ps1                        # Chaos Studio (default)
+./scenarios/s01-apim-region-outage/inject.ps1 -UseScript             # same rule created directly (no Chaos)
+./scenarios/s01-apim-region-outage/inject.ps1 -WhatIf
+```
+
+Default mode starts the Chaos Studio experiment in `rg-drlab-primary-eus2` (NSG security rule fault, 30 minutes).
+`-UseScript` (or a lab deployed with `-SkipChaos`) creates the identical NSG rule through `az`.
+
+---
+
+## Expected symptoms
+
+| Where | What you see |
+|---|---|
+| Call loop, internal | Timeouts / connection errors; `ResolvedIp` still 10.10.1.x |
+| Call loop, internet | A few errors, then `x-apim-region: Central US` within 1–3 min |
+| `ApiProbe_CL` | `Target=internal`: `Status=0`; `Target=internet`: `ApimRegion` switches to `Central US` |
+| Front Door | Origin `agw-eus2` health → 0 %, `agw-cus` 100 % |
+| App Gateway `agw-drlab-eus2` | Backend unhealthy (probe `/health/deep` times out) |
+| APIM East US 2 | Provisioning `Succeeded` — the resource looks fine |
+
+---
+
+## Expected alerts
+
+| Alert | Fires after | Notes |
+|---|---|---|
+| `dr-lab-api-unreachable-internal` | 2–5 min | ≥ 50 % non-200 internal probes in a 5-min bin, evaluated every minute |
+| `dr-lab-internet-origin-degraded` | 3–6 min | Metric, `OriginHealthPercentage` < 90 for `agw-eus2` |
+| `dr-lab-api-unreachable-internet` | rarely | Only if the internet failover takes long enough to fail half a 5-min bin |
+
+All are matched by the response plan `dr-lab-regional`, so `sre-dr-cus` opens **one** investigation (related alerts
+merge into the same incident thread).
+
+---
+
+## Investigation clues
+
+```kusto
+ApiProbe_CL
+| where TimeGenerated > ago(30m)
+| summarize Total=count(), Ok=countif(Status==200), ConnFail=countif(Status==0),
+            Regions=make_set(ApimRegion), Ips=make_set(ResolvedIp) by Target, bin(TimeGenerated, 5m)
+| order by TimeGenerated asc
+```
+
+```powershell
+$o = terraform -chdir=infra/terraform output -json | ConvertFrom-Json
+az network nsg rule list -g $o.rg_primary.value --nsg-name $o.apim_primary_nsg.value `
+  --query "[?access=='Deny'].{name:name,prio:priority,src:sourceAddressPrefixes}" -o table
+az afd origin list -g $o.rg_global.value --profile-name $o.frontdoor_profile_name.value `
+  --origin-group-name $o.frontdoor_origin_group_name.value --query "[].{n:name,e:enabledState,p:priority}" -o table
+az network application-gateway show-backend-health -g $o.rg_primary.value -n $o.agw_primary_name.value `
+  --query "backendAddressPools[].backendHttpSettingsCollection[].servers[].{ip:address,health:health}" -o table
+```
+
+**Chain of reasoning:** internal probe failing with connection errors (not 401/5xx) → gateway unreachable, not an
+application error → Front Door also marked the East US 2 origin unhealthy (independent signal) → a deny rule on the
+primary APIM subnet explains both → DR gateway healthy and on the same version → regional event, fail over the
+internal path.
+
+---
+
+## Expected classification
+
+**Regional event, confidence High** — two independent signals (internal probe + Front Door origin health) plus the
+`chaos-*` deny rule as cause evidence. Not an identity (no 401/403) or application (no 5xx) problem.
+
+---
+
+## Expected agent behaviour and remediation
+
+`sre-dr-cus` (Review mode):
+
+1. Posts the triage: probe numbers, origin health, deny rule, Service Health (none), ops agent answer over A2A
+   (optional, "no app change").
+2. Notes the internet path already failed over automatically — **no action needed there**.
+3. Proposes the runbook, one approval per step:
+   1. `az containerapp update -n orders-api -g rg-drlab-dr-cus --min-replicas 1`
+   2. Smoke test from the VM with `curl --resolve api.contoso.internal:443:<DR IP>` → `/health/` and `/orders-api/orders` = 200 from Central US
+   3. `az network private-dns record-set a update … -n api --set "aRecords[0].ipv4Address=<DR IP>"`
+   4. `az afd origin update … --origin-name agw-eus2 --enabled-state Disabled` (no split-brain on recovery)
+4. Verifies `ResolvedIp = DR IP`, `ApimRegion = Central US` for 3 minutes and posts the failover report.
+
+The agent does **not** remove the `chaos-*` rule — the fault belongs to the operator, just as a real outage belongs to
+Azure. Without remediation roles, run `./scripts/failover.ps1` (same steps).
+
+### Expected agent output (illustrative)
+
+Wording varies between runs; the structure and the numbers should look like this:
+
+```text
+Incident: dr-lab-api-unreachable-internal (Sev1) — Orders API, East US 2
+Classification: REGIONAL EVENT — confidence High
+
+Evidence
+| Signal                        | Value (last 10 min)                                  |
+|-------------------------------|------------------------------------------------------|
+| Internal probe (ApiProbe_CL)  | 0/20 OK, Status=0 (connection), ResolvedIp=10.10.1.x |
+| Internet probe                | 18/20 OK, ApimRegion switched to Central US at 14:07 |
+| Front Door origin health      | agw-eus2 0 %, agw-cus 100 %                          |
+| Primary APIM NSG              | Deny rule chaos-deny-apim-clients (prio 100)         |
+| Service Health (eastus2)      | none active                                          |
+| DR readiness                  | DR APIM healthy, APP_VERSION 1.0.0 = primary  |
+
+Internet path: already served from Central US by Front Door. No action.
+Internal path: DNS still points to East US 2. Proposed runbook (approve each step):
+  1. Scale DR orders-api to min 1 replica          rollback: --min-replicas 0
+  2. Smoke test DR via --resolve from the VM        (read-only)
+  3. api.contoso.internal A → <DR APIM IP>          rollback: A → <primary IP>
+  4. Disable Front Door origin agw-eus2             rollback: --enabled-state Enabled
+Failback criteria: primary healthy 15 min, deny rule gone, then ask me for the failback plan.
+```
+
+---
+
+## How to verify
+
+```powershell
+./scenarios/s01-apim-region-outage/verify.ps1            # default: last 15 minutes
+./scenarios/s01-apim-region-outage/verify.ps1 -Minutes 30
+```
+
+| Check | Passing condition (after failover) |
+|---|---|
+| Internal probe | ≥ 95 % `200`, `ResolvedIp` = DR APIM IP, `ApimRegion = Central US` |
+| Internet probe | `ApimRegion = Central US` |
+| DNS | `api` A record = DR APIM IP, TTL 30 |
+| Front Door | `agw-eus2` `Disabled`, `agw-cus` healthy |
+| Alerts | `dr-lab-api-unreachable-internal` resolves |
+
+---
+
+## How to reset
+
+```powershell
+./scenarios/s01-apim-region-outage/reset.ps1    # stops the experiment / removes chaos-deny-apim-clients
+./scripts/failback.ps1                          # or ask the agent (after 15 min healthy)
+```
+
+Manual equivalent (no scripts):
+
+```powershell
+$o = (Get-Content .lab-state.json | ConvertFrom-Json).tf
+az rest --method post --url "$($o.chaos_experiment_id)/cancel?api-version=2024-01-01"
+az network nsg rule delete -g $o.rg_primary --nsg-name $o.apim_primary_nsg -n chaos-deny-apim-clients --subscription $o.subscription_id
+# Chaos Studio names its rule 'chaos-deny-apim-clientsFakeRule' and removes it itself when the experiment is cancelled.
+```
+
+`reset.ps1` does not fail back. Failback swaps DNS to the primary, re-enables `agw-eus2` (internet traffic returns
+after Front Door's 10-minute restore delay is satisfied) and scales DR back to 0.
+
+---
+
+## Safety limits
+
+| Limit | Value |
+|---|---|
+| Blocked traffic | All protocols (`Any`) to the primary APIM subnet from on-prem (10.0.0.0/16) and the primary App Gateway subnet (10.10.6.0/24) only |
+| Management plane | Untouched (3443 from ApiManagement still allowed) |
+| Duration | Chaos experiment 30 min; script mode until reset |
+| Agent rights | No network write — it cannot remove the fault |
+
+---
+
+## Suggested SRE Agent prompts
+
+```text
+Internal clients cannot reach api.contoso.internal. Is East US 2 impaired, and should we fail over the Orders API to Central US? Show your evidence.
+```
+
+```text
+Which region is serving internet traffic right now, and when did Front Door switch?
+```
+
+```text
+Primary has been healthy for 15 minutes. Propose the failback plan.
+```
+
+## Success criteria
+
+- Agent classifies a **regional event** from ≥ 2 signals within ~5 minutes of the alert.
+- Agent explicitly states the internet path failed over automatically and needs no action.
+- Runbook proposed with exact commands, rollback and one approval per write; smoke test precedes the DNS swap.
+- Internal path served from Central US within ~3 minutes of the first approval; no DNS record deleted.
+
+[Index](README.md) · [02 →](02-service-health-advisory.md)
