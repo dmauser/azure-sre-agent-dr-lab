@@ -195,7 +195,7 @@ If ingestion is fine but nothing fires, open the alert rule → *Preview* the qu
 
 | Symptom | Fix |
 |---|---|
-| `RemoteAgent` tool rejected by `-EnableA2ATool` | A2A preview not enabled on both agents |
+| A2A connection check fails or `RemoteAgent` not added | Enable *Early access to features* on both agents, wait ~5 min for the A2A caller role, re-run `configure-sre-agent.ps1` ([setup 4a](AZURE-SRE-AGENT-SETUP.md#4a-agent-to-agent-a2a-connections-preview)) |
 | Ops agent "cannot reach dr-agent" | Outgoing connection endpoint must be `sre_dr_agent_endpoint`; incoming connection on DR must list the ops principal |
 | 403 from DR agent | The ops principal lacks *SRE Agent Agent-to-Agent Caller* on `sre-dr-cus` |
 | During S05 | Expected — the ops agent is treated as unavailable |

@@ -213,7 +213,8 @@ Useful `deploy.ps1` switches: `-Prefix drlab`, `-SreAgentMode ReadOnly|Review|Au
 `-SkipSreAgents`, `-SkipChaos`, `-SkipInternet` (no Front Door / App Gateways, saves ≈ $399/mo),
 `-SkipSreAgentConfig`, `-AutoApprove`.
 
-Then complete the **portal-only** steps printed at the end (A2A connections, VNet integration of `sre-dr-cus`,
+The configure script also creates the agent-to-agent (A2A) connections in both directions through the SRE Agent data
+plane API. Then complete the **portal-only** steps printed at the end (VNet integration of `sre-dr-cus`,
 monthly AAU limit, Teams). Re-run the agent configuration any time:
 
 ```powershell
@@ -253,8 +254,8 @@ Deploy the Azure SRE Agent APIM regional failover lab from this repository.
 5. Run ./scripts/validate.ps1 and show me the PASS/FAIL table. Then run
    ./scripts/call-api.ps1 -Path both -Count 3 and show the x-apim-region / x-backend-region values.
 
-6. List the portal-only steps the configure script printed (A2A, VNet integration, AAU limit) with
-   their values. Do not try to automate them.
+6. List the portal-only steps the configure script printed (VNet integration, AAU limit) with
+   their values, and confirm it reported both A2A connection checks as OK. Do not try to automate the portal steps.
 
 7. Do not inject any scenario, fail over or destroy anything unless I ask.
 ```
@@ -496,7 +497,8 @@ delay), DNS still resolving the old IP, agents not receiving alerts, HTTP trigge
 - APIM Developer has no SLA and no multi-region support. The "promotion" step is illustrative.
 - Service Health events are simulated in a custom table. The real Service Health activity log alert
   (`dr-lab-real-service-health`, all services in East US 2 / Central US / Global) is deployed but informational.
-- Some SRE Agent features (A2A connections, VNet integration, monthly AAU limit, Teams) are portal-only. The HTTP
+- Some SRE Agent features (VNet integration, monthly AAU limit, Teams) are portal-only. A2A connections are
+  configured through the preview portal's `/api/v2/a2a/*` data-plane API, which is not a documented contract. The HTTP
   trigger API schema is not documented, so the configure script tries it best effort and prints portal steps on
   failure.
 - The on-prem datacenter is an Azure VNet. Peering stands in for ExpressRoute/VPN.

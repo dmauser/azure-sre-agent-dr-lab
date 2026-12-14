@@ -30,7 +30,7 @@ consumer path that needs an explicit failover decision (private DNS) and an inte
 
 - Run each scenario once end to end (inject → wait for alert → reset). Alerts and agent threads are slower the
   first time.
-- Check the portal-only steps are done (A2A, VNet integration) — [AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md#4-portal-only-steps).
+- Check the configure script reported both A2A checks OK and the portal-only steps are done (VNet integration) — [AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md#4-portal-only-steps).
 - Optionally run `./scripts/enable-sre-remediation.ps1` so the agent can execute the failover after you approve.
 - Make sure the `dr-readiness-daily` task ran today (or run it now) so there is a recent READY report to show.
 

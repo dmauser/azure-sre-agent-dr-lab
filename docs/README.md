@@ -22,7 +22,7 @@ document for what you are doing.
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Topology, address plan, per-region stack, request flows, failover/failback design, agent placement, alerts, diagnostic logs, design decisions |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Prerequisites, permissions, quota, script steps, options and Terraform variables, timing, regions, remote state and CI/CD, cleanup |
-| [AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md) | The two agents, RBAC, onboarding as code, response plan, portal-only steps (A2A, VNet integration, AAU limit, Teams), HTTP trigger, scheduled task, remediation opt-in |
+| [AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md) | The two agents, RBAC, onboarding as code, response plan, A2A automation (REST API), portal-only steps (VNet integration, AAU limit, Teams), HTTP trigger, scheduled task, remediation opt-in |
 | [SRE-DEMO-RUNBOOK.md](SRE-DEMO-RUNBOOK.md) | 45-minute demo script with timings, talk tracks and what to do if something goes wrong live |
 | [scenarios/README.md](scenarios/README.md) | How the scenarios are built, common commands, page structure, rules for every scenario |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Deployment, internal/internet path, probe, alerts, agents, failover/failback, scenarios |

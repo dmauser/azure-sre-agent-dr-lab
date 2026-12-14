@@ -24,18 +24,24 @@
 
   {{output_name}} placeholders in the markdown are replaced with Terraform output values.
   Everything is idempotent: re-running updates the objects in place.
-  A2A connections, VNet integration and the monthly agent-unit limit are portal steps; the script prints them
-  (with the exact principal ids) at the end.
+
+  Agent-to-Agent (with -Agent both): creates the incoming connection on each receiver (caller = the other agent's
+  user-assigned identity, handler dr-status / app-incident-investigator) and the outgoing connection on each caller
+  (Agent Card URL, connect as its UAMI) through the data-plane API /api/v2/a2a/*, runs the connection check, and adds
+  the RemoteAgent tool to regional-failover / app-incident-investigator when the check passes.
+  VNet integration and the monthly agent-unit limit remain portal steps; the script prints them at the end.
 
 .PARAMETER Agent
-  ops | dr | both (default).
+  ops | dr | both (default). A2A connections are only (re)created with 'both'.
 
 .PARAMETER SkipIfMissing
   Exit quietly when the agents were not deployed (deploy_sre_agents = false) instead of failing.
 
 .PARAMETER EnableA2ATool
-  Adds the RemoteAgent tool to regional-failover and app-incident-investigator. Use only after the A2A
-  connections exist in the portal (docs/AZURE-SRE-AGENT-SETUP.md), otherwise the subagent update is rejected.
+  Forces the RemoteAgent tool onto the subagents even if no verified outgoing connection was found.
+
+.PARAMETER SkipA2A
+  Do not create/update the A2A connections (existing verified connections still keep RemoteAgent).
 
 .PARAMETER ForceKnowledge
   Re-uploads knowledge files that already exist.
@@ -53,6 +59,7 @@ param(
     [string]$SubscriptionId,
     [switch]$SkipIfMissing,
     [switch]$EnableA2ATool,
+    [switch]$SkipA2A,
     [switch]$ForceKnowledge,
     [ValidateSet('Review', 'Autonomous', 'ReadOnly')][string]$ResponsePlanMode = 'Review'
 )
@@ -136,14 +143,96 @@ function Get-Names([string]$Endpoint, [string]$Collection) {
 
 $readTools = @('RunAzCliReadCommands', 'QueryLogAnalyticsByWorkspaceId', 'QueryLogAnalyticsByResourceId', 'QueryAppInsightsByAppId', 'SearchMemory', 'SearchIncidentKnowledge')
 $writeTools = @('RunAzCliReadCommands', 'RunAzCliWriteCommands', 'QueryLogAnalyticsByWorkspaceId', 'QueryLogAnalyticsByResourceId', 'QueryAppInsightsByAppId', 'SearchMemory', 'SearchIncidentKnowledge', 'ManageInvestigationRecord', 'PlotAreaChartWithCorrelation')
-$a2a = if ($EnableA2ATool) { @('RemoteAgent') } else { @() }
+
+# ------------------------------------------------------- agent-to-agent ------
+# A2A connections via the agent data plane (/api/v2/a2a/*, the API behind the portal's 'Agent to Agent' page):
+#   receiver  PUT  incoming-connections/{tenantId}_{objectId}   (If-None-Match:* to create, If-Match:<etag> to update)
+#   caller    POST outgoing-connections | PUT outgoing-connections/{id} (If-Match) | POST .../{id}/test (If-Match)
+# The caller identity is each agent's user-assigned identity; Terraform grants it 'SRE Agent Agent-to-Agent Caller'
+# on the other agent (azurerm_role_assignment.sre_a2a_caller).
+
+function Invoke-A2A([string]$Method, [string]$Endpoint, [string]$Path, $Body, [hashtable]$Headers = @{}) {
+    $h = @{ Authorization = "Bearer $(Get-SreToken)" } + $Headers
+    $req = @{ Uri = "$($Endpoint.TrimEnd('/'))/api/v2/a2a/$Path"; Method = $Method; Headers = $h; TimeoutSec = 90; UseBasicParsing = $true }
+    if ($null -ne $Body) { $req.Body = ($Body | ConvertTo-Json -Depth 10 -Compress); $req.ContentType = 'application/json' }
+    $r = Invoke-WebRequest @req
+    $etag = if ($r.Headers['ETag']) { "$(@($r.Headers['ETag'])[0])" } else { $null }
+    $data = if ($r.Content) { $r.Content | ConvertFrom-Json } else { $null }
+    return @{ data = $data; etag = $etag }
+}
+
+$a2aLinks = @(
+    @{ caller = 'ops'; receiver = 'dr'; handler = 'dr-status'; name = 'dr-agent'
+       description = "DR agent in Central US ($($o['sre_dr_agent_name'])). Consult (read-only) to ask whether there is a regional event in East US 2, which region currently serves the Orders API, and whether the DR region is ready to take traffic." }
+    @{ caller = 'dr'; receiver = 'ops'; handler = 'app-incident-investigator'; name = 'ops-agent'
+       description = "Primary-region operations agent in East US 2 ($($o['sre_ops_agent_name'])). Owns orders-api, the primary APIM, App Gateway agw-eus2 and on-prem connectivity in East US 2. Consult for primary-side evidence and health before failover or failback; no answer is itself a regional-loss signal." }
+)
+
+$a2aReady = @{ ops = $false; dr = $false }
+if ($Agent -eq 'both' -and -not $SkipA2A) {
+    Write-Step 'Agent-to-Agent connections'
+    $tenantId = (az account show --query tenantId -o tsv)
+    foreach ($l in $a2aLinks) {
+        $c = @{ name = "$($o["sre_$($l.caller)_agent_name"])"; ep = "$($o["sre_$($l.caller)_agent_endpoint"])".TrimEnd('/')
+                oid = "$($o["sre_$($l.caller)_principal_id"])"; mi = "$($o["sre_$($l.caller)_uami_id"])" }
+        $r = @{ name = "$($o["sre_$($l.receiver)_agent_name"])"; ep = "$($o["sre_$($l.receiver)_agent_endpoint"])".TrimEnd('/') }
+        if (-not $c.oid -or -not $c.mi) { Write-Warn2 "$($c.name): missing Terraform output sre_$($l.caller)_principal_id / _uami_id - run terraform apply."; continue }
+        try {
+            # 1. Receiver approves the caller's UAMI and routes it to a scoped handler.
+            $key = "$($tenantId.ToLower())_$($c.oid.ToLower())"
+            $in = @{ caller = @{ tenantId = $tenantId; objectId = $c.oid }; handler = $l.handler; callerDisplayName = "$($c.name) (id-$($c.name))"; enabled = $true }
+            $cur = (Invoke-A2A Get $r.ep 'incoming-connections').data.value | Where-Object { $_.callerKey -eq $key }
+            $hdr = if ($cur) { @{ 'If-Match' = $cur.etag } } else { @{ 'If-None-Match' = '*' } }
+            Invoke-A2A Put $r.ep "incoming-connections/$key" $in $hdr | Out-Null
+            Write-Ok "$($r.name) incoming: $($c.name) UAMI $($c.oid) -> handler $($l.handler)"
+
+            # 2. Caller adds the receiver's Agent Card URL, connecting as its UAMI.
+            $out = @{ name = $l.name; description = $l.description; agentCardUrl = "$($r.ep)/.well-known/agent-card.json"; enabled = $true
+                      authentication = @{ kind = 'managedIdentity'; identity = @{ type = 'mi_res_id'; value = $c.mi } } }
+            $cur = @((Invoke-A2A Get $c.ep 'outgoing-connections').data) | Where-Object { $_.name -eq $l.name } | Select-Object -First 1
+            if ($cur) {
+                $etag = (Invoke-A2A Get $c.ep "outgoing-connections/$($cur.id)").etag
+                $res = Invoke-A2A Put $c.ep "outgoing-connections/$($cur.id)" $out @{ 'If-Match' = $etag }
+            } else { $res = Invoke-A2A Post $c.ep 'outgoing-connections' $out }
+
+            # 3. Connection check: the caller fetches the receiver's Agent Card with its UAMI token (RBAC can lag a few minutes).
+            $ok = $false
+            for ($i = 1; $i -le 6 -and -not $ok; $i++) {
+                $t = Invoke-A2A Post $c.ep "outgoing-connections/$($res.data.id)/test" $null @{ 'If-Match' = $res.etag }
+                $res.etag = $t.etag
+                if ($t.data.discovery.agentCard) { $ok = $true }
+                else { Write-Warn2 "check $i/6: $($t.data.discovery.lastErrorCode) $($t.data.discovery.lastError) - retrying in 30s"; Start-Sleep 30 }
+            }
+            if ($ok) { Write-Ok "$($c.name) outgoing '$($l.name)' -> $($r.name): check passed"; $a2aReady[$l.caller] = $true }
+            else { Write-Warn2 "$($c.name) outgoing '$($l.name)': check failed. Is 'Agent to Agent' enabled (Settings > Early access to features)?" }
+        } catch {
+            $d = if ($_.ErrorDetails) { $_.ErrorDetails.Message } else { "$_" }
+            Write-Warn2 "A2A $($c.name) -> $($r.name) failed: $d"
+            Write-Info 'Enable Settings > Early access to features on both agents, or create it in the portal (docs/AZURE-SRE-AGENT-SETUP.md section 4a).'
+        }
+    }
+}
+$state0 = Get-LabState
+if ($Agent -eq 'both' -and -not $SkipA2A) {
+    $state0['a2a'] = @{ opsToDr = $a2aReady.ops; drToOps = $a2aReady.dr; configuredAt = (Get-Date).ToUniversalTime().ToString('o') }
+    Save-LabState $state0
+} else {
+    # Not (re)creating connections: keep RemoteAgent on subagents whose agent already has a verified outgoing connection.
+    foreach ($k in $agents.Keys) {
+        try { $a2aReady[$k] = [bool](@((Invoke-A2A Get $agents[$k].endpoint 'outgoing-connections').data) | Where-Object { $_.enabled -and $_.discovery.agentCard }) }
+        catch { }
+    }
+}
+
+# RemoteAgent is added to a subagent when its agent has a working outgoing connection (or -EnableA2ATool forces it).
+function Get-A2ATools([string]$Key) { if ($EnableA2ATool -or $a2aReady[$Key]) { @('RemoteAgent') } else { @() } }
 
 $plan = @{
     dr  = @{
         prompts   = @('dr-lab-context', 'safety-rules')
         skills    = @('apim-regional-failover', 'api-probe-analysis', 'frontdoor-origin-health')
         subagents = @(
-            @{ file = 'regional-failover'; tools = $writeTools + $a2a; skills = @('apim-regional-failover', 'api-probe-analysis', 'frontdoor-origin-health') }
+            @{ file = 'regional-failover'; tools = $writeTools + (Get-A2ATools 'dr'); skills = @('apim-regional-failover', 'api-probe-analysis', 'frontdoor-origin-health') }
             @{ file = 'dr-readiness'; tools = $readTools + @('PlotAreaChartWithCorrelation'); skills = @('api-probe-analysis', 'frontdoor-origin-health') }
             @{ file = 'dr-status'; tools = $readTools; skills = @('api-probe-analysis') }
         )
@@ -155,7 +244,7 @@ $plan = @{
         prompts   = @('dr-lab-context', 'safety-rules')
         skills    = @('api-probe-analysis')
         subagents = @(
-            @{ file = 'app-incident-investigator'; tools = $writeTools + $a2a; skills = @('api-probe-analysis') }
+            @{ file = 'app-incident-investigator'; tools = $writeTools + (Get-A2ATools 'ops'); skills = @('api-probe-analysis') }
         )
         knowledge = @('architecture-overview.md')
         tasks     = @()
@@ -331,7 +420,7 @@ foreach ($key in $agents.Keys) {
     foreach ($c in 'commonprompts', 'skills', 'agents', 'incidentFilters', 'scheduledtasks') {
         Write-Ok ("{0,-16} {1}" -f $c, ((Get-Names $ep $c) -join ', '))
     }
-    $state['sreAgents'][$key] = @{ name = $ag.name; endpoint = $ep; configuredAt = (Get-Date).ToUniversalTime().ToString('o'); a2aTool = [bool]$EnableA2ATool }
+    $state['sreAgents'][$key] = @{ name = $ag.name; endpoint = $ep; configuredAt = (Get-Date).ToUniversalTime().ToString('o'); a2aTool = [bool]($EnableA2ATool -or $a2aReady[$key]) }
 }
 
 $fresh = Get-LabState
@@ -340,43 +429,27 @@ Save-LabState $fresh
 
 # ----------------------------------------------------------- portal steps ----
 
-$opsSys = $o['sre_ops_system_principal_id']; $drSys = $o['sre_dr_system_principal_id']
 $drVnetSubnet = "/subscriptions/$SubscriptionId/resourceGroups/$($o['rg_dr'])/providers/Microsoft.Network/virtualNetworks/$($o['dr_vnet_name'])/subnets/snet-sre-agent"
 
 Write-Step 'Portal-only steps (https://sre.azure.com) - see docs/AZURE-SRE-AGENT-SETUP.md'
 Write-Host @"
-  0. Both agents: Settings > enable 'Early access to features' (required for Agent-to-Agent).
+  1. Agent to Agent: configured by this script through the data-plane API (status above; state in .lab-state.json 'a2a').
+     If a check failed: both agents > Settings > enable 'Early access to features', wait a few minutes, re-run.
+     Test: $($o['sre_ops_agent_name']) > Agent Canvas > Test playground > dr-agent: "Is there a regional event in East US 2?"
+     Review: each agent > Agent to Agent > Conversations (Incoming / Outgoing).
 
-  1. A2A, ops -> DR (required for S05 and the ops agent's regional check)
-     a) $($o['sre_dr_agent_name']) > Settings > Agent-to-Agent > Incoming connections > Add
-          Caller principal (object) id : $opsSys   ($($o['sre_ops_agent_name']) system identity)
-          Handler subagent              : dr-status
-          Role                          : SRE Agent Agent-to-Agent Caller
-     b) Copy the Agent Card URL shown for that connection.
-     c) $($o['sre_ops_agent_name']) > Settings > Agent-to-Agent > Outgoing connections > Add
-          Agent Card URL : <from b>
-          Description    : DR agent in Central US. Ask (read-only) whether there is a regional event in East US 2,
-                           which region serves the Orders API, and whether DR is ready.
-
-  2. A2A, DR -> ops (optional; the DR agent asks the ops agent about application errors)
-     a) $($o['sre_ops_agent_name']) > Incoming connections > Add: caller $drSys ($($o['sre_dr_agent_name']) system identity),
-        handler app-incident-investigator, role SRE Agent Agent-to-Agent Caller.
-     b) $($o['sre_dr_agent_name']) > Outgoing connections > Add with that Agent Card URL.
-
-     Then: ./scripts/configure-sre-agent.ps1 -EnableA2ATool   (adds the RemoteAgent tool to the subagents)
-
-  3. VNet integration (DR agent egress into the DR VNet; outbound only)
+  2. VNet integration (DR agent egress into the DR VNet; outbound only)
      $($o['sre_dr_agent_name']) > Settings > Networking > Virtual network integration
           Subnet : snet-sre-agent (10.20.5.0/27) in $($o['dr_vnet_name'])
           Id     : $drVnetSubnet
 
-  4. Monthly active-flow (AAU) limit: each agent > Settings > Billing - 500 AAU (USD 50, the minimum) covers a lab
+  3. Monthly active-flow (AAU) limit: each agent > Settings > Billing - 500 AAU (USD 50, the minimum) covers a lab
      (investigation ~12-35 AAU, approved failover ~30-87 AAU, daily readiness task ~10 AAU). The always-on charge
      (4 AAU/agent-hour, ~USD 292/agent/month) is billed until the agent is deleted - stopping does not stop it.
 
-  5. Approvals: agents run in Review mode. Approve in the chat, or connect Microsoft Teams (Settings > Connectors)
+  4. Approvals: agents run in Review mode. Approve in the chat, or connect Microsoft Teams (Settings > Connectors)
      - approvers need the SRE Agent Administrator role on the agent.
 
-  6. Remediation permissions (failover writes are opt-in): ./scripts/enable-sre-remediation.ps1
+  5. Remediation permissions (failover writes are opt-in): ./scripts/enable-sre-remediation.ps1
 "@
 Write-Ok 'SRE Agent configuration complete.'

@@ -1,8 +1,8 @@
 # Azure SRE Agent: setup for the regional failover lab
 
-`deploy.ps1` creates **two** Azure SRE Agents and onboards them with `scripts/configure-sre-agent.ps1`. Almost
-everything is automated; three items are portal-only today (A2A connections, VNet integration and the monthly
-agent-unit limit) and the configure script prints them with the exact values at the end of its run.
+`deploy.ps1` creates **two** Azure SRE Agents and onboards them with `scripts/configure-sre-agent.ps1`, including the
+agent-to-agent (A2A) connections between them. Only two items are portal-only today (VNet integration and the monthly
+agent-unit limit); the configure script prints them with the exact values at the end of its run.
 
 ![SRE Agent topology](images/sre-agent-topology.svg)
 
@@ -104,7 +104,8 @@ az role assignment list --assignee $o.sre_dr_principal_id --all --subscription $
 | Data plane | Response plans | none (default deleted) | `dr-lab-regional`: title contains `dr-lab-`, Sev1/Sev2 → `regional-failover`, Review, 1 automated attempt (default deleted) | `sre-agent/incident-filters.json` |
 | Data plane | Scheduled task | — | `dr-readiness-daily`, `0 13 * * *` → `dr-readiness` | `sre-agent/scheduled-tasks/` |
 | Data plane | HTTP trigger | — | `major-incident-p1` → `regional-failover` (best effort) | `sre-agent/http-triggers/` |
-| Portal | A2A connections | outgoing → DR | incoming ← ops | manual ([section 4](#4-portal-only-steps)) |
+| Data plane | A2A connections | outgoing `dr-agent` → DR; incoming ← DR UAMI → `app-incident-investigator` | outgoing `ops-agent` → ops; incoming ← ops UAMI → `dr-status` | `configure-sre-agent.ps1` via `/api/v2/a2a/*` ([section 4a](#4a-agent-to-agent-a2a-connections-preview)) |
+| Azure RBAC | A2A caller role | *SRE Agent Agent-to-Agent Caller* for the DR UAMI | same for the ops UAMI | Terraform `azurerm_role_assignment.sre_a2a_caller` |
 | Portal | VNet integration | — | `snet-sre-agent` in `vnet-drlab-cus` | manual |
 | Portal | Monthly AAU limit | set | set | manual |
 
@@ -112,10 +113,10 @@ All markdown uses `{{terraform_output}}` placeholders (for example `{{apim_dr_na
 configure script replaces with the values from `outputs.tf`. Edit the markdown and re-run:
 
 ```powershell
-./scripts/configure-sre-agent.ps1                       # both agents
-./scripts/configure-sre-agent.ps1 -Agent dr             # DR agent only
+./scripts/configure-sre-agent.ps1                       # both agents, incl. A2A connections + RemoteAgent tool
+./scripts/configure-sre-agent.ps1 -Agent dr             # DR agent only (keeps existing A2A connections)
 ./scripts/configure-sre-agent.ps1 -ForceKnowledge       # re-upload knowledge files
-./scripts/configure-sre-agent.ps1 -EnableA2ATool        # after the A2A connections exist (section 4)
+./scripts/configure-sre-agent.ps1 -SkipA2A              # do not touch the A2A connections
 ./scripts/configure-sre-agent.ps1 -ResponsePlanMode Autonomous
 ```
 
@@ -193,22 +194,38 @@ terraform output sre_ops_agent_endpoint sre_dr_agent_endpoint
 ### 4a. Agent-to-agent (A2A) connections (preview)
 
 A2A lets `app-incident-investigator` on the ops agent ask the DR agent's `dr-status` subagent "is there a regional
-event right now?" before treating a failure as an application bug.
+event right now?" before treating a failure as an application bug, and lets `regional-failover` on the DR agent ask
+the ops agent for primary-side evidence (S05: no answer from the ops agent is itself a regional-loss signal).
 
-1. **Both agents** → *Settings* → *Early access* → enable **Agent-to-agent (A2A)** (preview flag).
-2. **`sre-dr-cus`** → *Settings* → *Connections* → **Incoming agents** → *Add*:
-   - caller identity: the ops agent principal (`sre_ops_principal_id`, and/or `sre_ops_system_principal_id` — add the
-     one the portal lists for `sre-ops-eus2`),
-   - expose subagent: **`dr-status`** only (read-only),
-   - the portal assigns the caller the *SRE Agent Agent-to-Agent Caller* role on `sre-dr-cus`.
-3. **`sre-ops-eus2`** → *Settings* → *Connections* → **Outgoing agents** → *Add* → endpoint `sre_dr_agent_endpoint`,
-   name `dr-agent`, description "DR orchestrator: regional status, DR readiness, current active region".
-4. Re-run `./scripts/configure-sre-agent.ps1 -EnableA2ATool` to give `app-incident-investigator` (and
-   `regional-failover`, for the reverse status checks) the `RemoteAgent` tool.
-5. Test from `sre-ops-eus2` chat: *"Ask the DR agent whether there is a regional event affecting East US 2."*
+**This is automated** (no portal clicks). `configure-sre-agent.ps1` (with `-Agent both`, the default) calls the same
+data-plane API the portal's *Agent to Agent* page uses:
+
+| Step | Call | Lab values |
+|---|---|---|
+| Caller role | Terraform `azurerm_role_assignment.sre_a2a_caller` | each agent's **user-assigned** identity gets *SRE Agent Agent-to-Agent Caller* (`40c75cfd-…`) on the other agent |
+| Approve caller (receiver) | `PUT {receiver}/api/v2/a2a/incoming-connections/{tenantId}_{objectId}` with `If-None-Match: *` (create) or `If-Match: <etag>` (update); body `{caller:{tenantId,objectId}, handler, callerDisplayName, enabled}` | `sre-dr-cus` ← `id-sre-ops-eus2`, handler **`dr-status`**; `sre-ops-eus2` ← `id-sre-dr-cus`, handler **`app-incident-investigator`** |
+| Add remote agent (caller) | `POST {caller}/api/v2/a2a/outgoing-connections` (or `PUT …/{id}` with `If-Match`); body `{name, description, agentCardUrl, enabled, authentication:{kind:"managedIdentity", identity:{type:"mi_res_id", value:<UAMI resource id>}}}` | `dr-agent` on ops, `ops-agent` on DR; Agent Card URL = `{receiver endpoint}/.well-known/agent-card.json` |
+| Connection check | `POST {caller}/api/v2/a2a/outgoing-connections/{id}/test` with `If-Match` | passes when `discovery.agentCard` is returned (retried 6 × 30 s for RBAC propagation) |
+| Tool | subagent update | `RemoteAgent` added to `app-incident-investigator` / `regional-failover` once the check passed |
+
+Other read endpoints: `GET /api/v2/a2a/handlers` (valid handler names), `GET /api/v2/a2a/conversations?direction=`.
+The result is stored in `.lab-state.json` → `a2a`. Token audience is `https://azuresre.ai`; the deployer needs
+*SRE Agent Administrator* on both agents (Terraform grants it).
+
+> The `/api/v2/a2a/*` API is the preview portal's backend, not a documented public contract. If it changes, the
+> script warns and you can do the same in the portal: both agents → *Settings* → **Early access to features** →
+> *Agent to Agent* → **Incoming Connections** (caller principal id `terraform output -raw sre_ops_principal_id` /
+> `sre_dr_principal_id`, handler as above) and **Outgoing Connections** (Agent Card URL, *Connect as* the UAMI,
+> **Save & check**).
+
+Verify:
+
+1. `sre-ops-eus2` → *Agent Canvas* → *Test playground* → `dr-agent`: *"Is there a regional event affecting
+   East US 2?"*, or in a normal chat: *"Ask dr-agent which region serves the Orders API."*
+2. Both sides list the exchange under *Agent to Agent* → *Conversations* (Incoming / Outgoing).
 
 > Keep the incoming exposure to `dr-status`. Never expose `regional-failover` over A2A: a failover must be
-> approved by a human in the DR agent's own thread.
+> approved by a human in the DR agent's own thread. Incoming A2A work always runs Autonomous and Azure read-only.
 
 ### 4b. VNet integration of the DR agent
 
@@ -335,7 +352,7 @@ In Review mode each write still needs approval.
 | Configure script 403 on the agent endpoint | SRE Agent Administrator propagation — wait 5 min and re-run |
 | Alert fires but no investigation | Check the DR agent's incident platform is *Azure Monitor* and the `dr-lab-regional` plan exists; the alert must be in a managed RG |
 | Investigation started by the ops agent | Should not happen — its plans are deleted; re-run `configure-sre-agent.ps1 -Agent ops` |
-| `-EnableA2ATool` fails | A2A preview not enabled or connection missing (section 4a) |
+| A2A check fails / `RemoteAgent` not added | Enable *Early access to features* on both agents, wait for the caller-role RBAC (~5 min), re-run the configure script (section 4a) |
 | HTTP trigger 401/403 | Caller needs *SRE Agent Standard User*; token audience must be the agent endpoint |
 | Agent cannot resolve `api.contoso.internal` | VNet integration not enabled (section 4b) — the agent can still use Azure APIs and Log Analytics |
 | Agent proposes a fix but it fails | Remediation roles not granted (section 8) — expected in a read-only lab |

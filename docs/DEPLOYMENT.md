@@ -146,8 +146,9 @@ Keep the terminal open. If the session is interrupted, run `./scripts/deploy.ps1
 
 Expected `call-api.ps1` output: `200`, `x-apim-region: East US 2`, `x-backend-region: eastus2` on both paths.
 
-Then complete the **portal-only** SRE Agent steps printed at the end of the deployment (A2A connections, VNet
-integration of `sre-dr-cus`, monthly agent-unit limit) — see [AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md).
+Then complete the **portal-only** SRE Agent steps printed at the end of the deployment (VNet integration of
+`sre-dr-cus`, monthly agent-unit limit) — see [AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md). The A2A
+connections are created by the configure script.
 
 Useful links:
 

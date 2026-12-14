@@ -57,6 +57,7 @@ locals {
   ]...)
 
   sre_agent_admin_role_id = "e79298df-d852-4c6d-84f9-5d13249d1e55"
+  sre_a2a_caller_role_id  = "40c75cfd-e05f-496e-ab43-b82ca3eb3a16" # SRE Agent Agent-to-Agent Caller
 }
 
 resource "azurerm_user_assigned_identity" "sre" {
@@ -173,4 +174,16 @@ resource "azurerm_role_assignment" "sre_admin_deployer" {
   scope              = azapi_resource.sre_agent[each.key].id
   role_definition_id = "/subscriptions/${var.subscription_id}/providers/Microsoft.Authorization/roleDefinitions/${local.sre_agent_admin_role_id}"
   principal_id       = local.deployer
+}
+
+# Agent to Agent: each agent's user-assigned identity may call the other agent
+# (ops -> dr: "regional event / DR readiness?"; dr -> ops: reachability check in S05).
+# The incoming/outgoing connection objects themselves are portal-only (see docs/AZURE-SRE-AGENT-SETUP.md).
+resource "azurerm_role_assignment" "sre_a2a_caller" {
+  for_each = var.deploy_sre_agents ? { ops = "dr", dr = "ops" } : {}
+  # each.key = caller, each.value = receiving agent
+  scope              = azapi_resource.sre_agent[each.value].id
+  role_definition_id = "/subscriptions/${var.subscription_id}/providers/Microsoft.Authorization/roleDefinitions/${local.sre_a2a_caller_role_id}"
+  principal_id       = azurerm_user_assigned_identity.sre[each.key].principal_id
+  principal_type     = "ServicePrincipal"
 }
