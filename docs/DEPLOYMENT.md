@@ -31,6 +31,7 @@ parallel.
 | Azure CLI | 2.60+ | `az login` to the tenant of the target subscription. Extensions used on demand: `containerapp`, `front-door`, `dns-resolver`, `chaos` (az installs them when prompted) |
 | Terraform | 1.9+ | Providers: `azurerm` 4.x, `azapi` 2.x, `azuread` 3.x, `random`, `time` (downloaded by `terraform init`) |
 | Git | any | to clone the repo |
+| Node.js | 20+ (with npm) | Builds the Scenario Controller (`scripts/deploy-controller.ps1`). The image itself is built in ACR, so no local Docker is needed. Not needed with `-SkipController` |
 
 > **Your default az context does not matter.** Every script passes `--subscription` explicitly (and Terraform gets
 > `ARM_SUBSCRIPTION_ID`/`ARM_TENANT_ID` for its own process only), so the lab can live in a different subscription
@@ -41,7 +42,7 @@ parallel.
 | Permission | Why |
 |---|---|
 | **Owner** (or Contributor + User Access Administrator) on the subscription | Creates four resource groups and role assignments for the VM identity, the SRE Agent identities and Key Vault |
-| **Entra ID: create app registrations** (default user setting, or *Application Developer*) | Terraform creates the `drlab-orders-api-<s>` and `drlab-orders-client-<s>` app registrations, a client secret and app-role assignments |
+| **Entra ID: create app registrations** (default user setting, or *Application Developer*) | Terraform creates the `drlab-orders-api-<s>`, `drlab-orders-client-<s>` and `drlab-scenario-controller-<s>` app registrations, client secrets and app-role assignments |
 | SRE Agent preview access | The subscription must be able to create `Microsoft.App/agents` in East US 2 and Central US |
 
 Terraform grants **you** the *SRE Agent Administrator* role on both agents (subscription Owner does not reach the
@@ -58,6 +59,7 @@ agent data plane) and *Key Vault Certificates Officer* on the lab vault.
 | Standard_B2s VM | 1 (2 vCPU) | West US 3 |
 | Azure Front Door Standard | 1 | Global |
 | Azure SRE Agent | 2 | East US 2, Central US |
+| Container Apps environment (consumption) + ACR Basic for the Scenario Controller | 1 + 1 | Central US |
 
 ### Tags
 
@@ -75,6 +77,7 @@ of a demo; remove them via the `tags` variable if your environment does not use 
 | 3 | `terraform init` + `terraform apply` |
 | 4 | Caches the non-sensitive Terraform outputs in `.lab-state.json` (key `tf`); secrets are never written to disk |
 | 5 | Runs `scripts/configure-sre-agent.ps1 -SkipIfMissing` (prompts, subagents, skills, knowledge, scheduled task, response plan, HTTP trigger) |
+| 6 | Runs `scripts/deploy-controller.ps1`. It builds the Scenario Controller, builds its image in ACR (`az acr build`, tag = content hash), rolls it out and waits for `/healthz`. Skipped with `-SkipController`. See [CONTROLLER.md](CONTROLLER.md). |
 
 What Terraform builds, in dependency order:
 
@@ -87,6 +90,10 @@ What Terraform builds, in dependency order:
 7. Application Gateways and Front Door (internet path), availability test, alert rules.
 8. On-prem VM (cloud-init installs the probe, the CA certificate and systemd-resolved configuration).
 9. Chaos Studio target + experiment, SRE Agents, their identities, connectors and role assignments.
+10. Scenario Controller (`controller.tf`):
+    - resource group `rg-<prefix>-control-cus`, ACR, Container Apps environment and container app;
+    - user-assigned identity with least-privilege roles;
+    - Entra sign-in app registration and Easy Auth.
 
 ### Idempotency
 
@@ -105,6 +112,7 @@ failover does **not** fail you back.
 | `-SkipChaos` | off | No Chaos Studio experiment; S01/S05 use an equivalent NSG rule added by script |
 | `-SkipInternet` | off | No Front Door / App Gateways (saves ≈ US$399/month); internet scenarios steps are skipped |
 | `-SkipSreAgentConfig` | off | Deploy the agents but do not run the configure script |
+| `-SkipController` | off | No Scenario Controller web console (`deploy_controller=false`, saves ≈ US$45/month). If it was deployed before, Terraform removes it |
 | `-AutoApprove` | off | `terraform apply -auto-approve` |
 
 Other Terraform variables (edit `terraform.auto.tfvars.json` or pass `-var`): `primary_location`, `dr_location`,
@@ -122,6 +130,8 @@ Other Terraform variables (edit `terraform.auto.tfvars.json` or pass `-var`): `p
 | `frontdoor_sku` | `Standard_AzureFrontDoor` | `Premium_AzureFrontDoor` for WAF/Private Link origins |
 | `api_hostname` | `api.contoso.internal` | Internal API name and certificate subject |
 | `app_image` | `mcr.microsoft.com/azurelinux/base/nodejs:24.23` | The server code is passed with `node -e`; any Node image works |
+| `deploy_controller` | `true` | Scenario Controller web console ([CONTROLLER.md](CONTROLLER.md)) |
+| `controller_allowed_user_object_ids` | `[]` | If set, only these users can sign in to the controller (app assignment required) |
 
 ## Timing
 
@@ -157,6 +167,8 @@ Useful links:
 | SRE Agents | https://sre.azure.com → `sre-ops-eus2`, `sre-dr-cus` |
 | Probe data | Log Analytics `law-drlab-<s>` → `ApiProbe_CL` |
 | Internet endpoint | `https://<frontdoor_endpoint_hostname>/orders-api/orders` (`terraform output frontdoor_endpoint_hostname`) |
+| Scenario Controller | `terraform output -raw controller_url` (Entra sign-in, see [CONTROLLER.md](CONTROLLER.md)) |
+| Workbook | `terraform output -raw workbook_url` (see [WORKBOOK.md](WORKBOOK.md)) |
 | Lab state | `.lab-state.json` (git-ignored) |
 
 ## Choosing regions
@@ -210,7 +222,7 @@ Keep `-SreAgentMode Review` in pipelines; the agent mode is a human decision.
 |---|---|
 | *(none)* | Asks you to type the prefix, runs `terraform destroy`, purges soft-deleted Key Vaults and APIM services whose names start with the prefix, clears the cached outputs in `.lab-state.json` |
 | `-Force` | No confirmation prompt |
-| `-UseAzFallback` | Skip Terraform and delete the four lab resource groups plus the two Container Apps infrastructure groups with `az group delete --no-wait` (also used automatically when there is no state or destroy fails) |
+| `-UseAzFallback` | Skip Terraform and delete the four lab resource groups, `rg-<prefix>-control-cus` and the two Container Apps infrastructure groups with `az group delete --no-wait`. It also deletes the controller's Entra app registration and custom role. This path is also used automatically when there is no state or destroy fails |
 | `-SkipPurge` | Leave soft-deleted Key Vault / APIM in place (same names cannot be reused until they are purged) |
 | `-SubscriptionId`, `-Prefix` | Default to the values in `terraform.auto.tfvars.json` |
 

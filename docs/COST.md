@@ -94,6 +94,19 @@ Notes:
 - **APIM Premium promotion** (optional step of the failover runbook): Premium unit $3.829/hour while promoted.
 - Internet ingress (`-SkipInternet` removes it): AGW ×2 + 2 public IPs + Front Door + availability test ≈ **$399/month**.
 
+### Scenario Controller
+
+The web console ([CONTROLLER.md](CONTROLLER.md)) is **not** included in the totals above. It adds ≈ **$1.5/day**
+(≈ $45/month); `-SkipController` removes it.
+
+| Component | Unit price | Assumption | Hourly | Monthly | Demo day |
+|---|---|---|---:|---:|---:|
+| Container App `ca-<prefix>-controller` (Central US) | $0.000024/vCPU-s, $0.000003/GiB-s | 0.5 vCPU / 1 GiB, 1 replica always active (it polls Azure), no free grant left | $0.054 | $39.42 | $0.43 |
+| Container Registry Basic | $0.1666/day | 1 | $0.007 | $5.00 | $0.06 |
+| Log Analytics (container logs) | $2.76/GB | < 15 MB/day | — | ≈ $1 | — |
+| Container Apps environment (consumption), identity, Entra app | free | — | — | $0 | — |
+| **Total** | | | **$0.061** | **≈ $45** | **≈ $0.50** |
+
 ## Azure SRE Agent
 
 | Flow | How it is billed | Lab |
@@ -135,6 +148,7 @@ Sources: <https://learn.microsoft.com/azure/sre-agent/pricing-billing>, <https:/
 | Log alerts at 5-min frequency | $4.50/month | Detection up to 5 min slower. |
 | Keep DR Container App at `min_replicas = 0` (default) | ≈ $14/month | Cold start (30–60 s) during failover — the runbook scales it up first. |
 | `-SkipChaos` | $6 per 2 runs | S01 uses the scripted NSG rule instead. |
+| `-SkipController` | ≈ $45/month | No Scenario Controller web console; use `watch-lab.ps1` and the workbook instead. |
 | Do not run the APIM Premium promotion live | $3.83/hour while promoted (+30–45 min) | Mention it, demo the DNS-based failover. |
 
 ## Production deltas

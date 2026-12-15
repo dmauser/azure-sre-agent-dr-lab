@@ -12,6 +12,7 @@
     - internet path through Front Door: 200 with token, 401 anonymous (unless internet ingress is off)
     - dr-lab-* alert rules exist, Chaos experiment exists (if enabled), SRE agents exist (if deployed)
     - the "DR Lab - Regional Failover" Azure Monitor workbook exists and has content
+    - Scenario Controller (if deployed): /healthz ok with no failing sources, / redirects to Entra sign-in
 
 .EXAMPLE
   ./scripts/validate.ps1
@@ -139,6 +140,20 @@ if ($o['workbook_id']) {
         $w = Invoke-AzRest -Method get -Url $o['workbook_id'] -UrlParameters @('api-version=2022-04-01', 'canFetchContent=true')
         $items = @(($w['properties']['serializedData'] | ConvertFrom-Json).items).Count
         New-CheckResult ($items -gt 0) "$($w['properties']['displayName']) ($items sections)"
+    }
+}
+if ($o['controller_url']) {
+    Write-Step 'Scenario Controller'
+    $ctl = $o['controller_url'].TrimEnd('/')
+    Test-Check 'Controller /healthz (anonymous)' {
+        $h = Invoke-RestMethod -Uri "$ctl/healthz" -TimeoutSec 30
+        $failing = @($h.failingSources)
+        New-CheckResult ([bool]$h.ok -and -not $failing.Count) "ok=$($h.ok) snapshot=$($h.snapshot) failing=[$($failing -join ',')] probe=$($h.internetProbe)"
+    }
+    Test-Check 'Controller requires Entra sign-in' {
+        $r = Invoke-WebRequest -Uri "$ctl/" -MaximumRedirection 0 -SkipHttpErrorCheck -TimeoutSec 30 -ErrorAction SilentlyContinue
+        $loc = [string](@($r.Headers['Location'])[0])
+        New-CheckResult ($r.StatusCode -in 301, 302 -and $loc -like 'https://login.microsoftonline.com/*') "$($r.StatusCode) -> $(($loc -split '\?')[0])"
     }
 }
 foreach ($a in 'ops', 'dr') {

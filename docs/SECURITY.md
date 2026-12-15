@@ -17,6 +17,7 @@ shortcuts must **not** be copied into production and what to do instead.
 - [Secrets management](#secrets-management)
 - [TLS certificates](#tls-certificates)
 - [Blast radius: what the agents and scripts can touch](#blast-radius-what-the-agents-and-scripts-can-touch)
+- [Scenario Controller](#scenario-controller)
 - [Lab shortcuts vs production](#lab-shortcuts-vs-production)
 - [Operational guidance](#operational-guidance)
 - [Reporting a problem](#reporting-a-problem)
@@ -36,6 +37,7 @@ shortcuts must **not** be copied into production and what to do instead.
 | Agents | Prompt injection via incident text or HTTP-trigger payload | Read-only roles by default; Review mode; no network write roles; trigger payload treated as data | An approver accepting an unexpected action |
 | Telemetry | Spoofed probe rows / Service Health rows | DCR ingestion requires *Monitoring Metrics Publisher* on the DCR (VM identity + deployer only) | The deployer can inject rows (by design: S02) |
 | Terraform state | Disclosure | Local state, git-ignored | State contains the client secret and connection strings |
+| Scenario Controller (public web app) | Anonymous use of the scenario buttons | Container Apps built-in auth with Entra ID; every route except `/healthz` redirects to sign-in. Optional user allow-list (`controller_allowed_user_object_ids`). Actions are logged with the signed-in user. Least-privilege identity ([Scenario Controller](#scenario-controller)) | Any user in the tenant can sign in unless the allow-list is set |
 
 Out of scope: denial of service against Front Door, compromise of the deployer's workstation, supply-chain attacks on
 public container images (see L11).
@@ -95,6 +97,8 @@ flowchart LR
 | APIM system identities | System-assigned | *Key Vault Secrets User* (or certificate get) | Custom-domain certificate |
 | `sre-ops-eus2`, `sre-dr-cus` | UAMI + system identity | Reader, Monitoring Reader, Log Analytics Reader on the 4 lab RGs | Investigation |
 | Same, after `enable-sre-remediation.ps1` | UAMI | Private DNS Zone Contributor (zone); API Management Service Contributor (DR APIM); Contributor (DR Container App; primary Container App = ops only); CDN Profile Contributor (Front Door = DR only) | Approved failover steps |
+| `id-drlab-controller-<s>` | User-assigned | AcrPull (controller ACR); Reader (5 lab RGs); Log Analytics Reader (workspace); Monitoring Metrics Publisher (DCR); SRE Agent Standard User (`sre-dr-cus`); custom `drlab-scenario-controller-<s>` on the resources the scenarios touch; app role `Orders.Read` | Scenario Controller ([below](#scenario-controller)) |
+| `drlab-scenario-controller-<s>` | Entra app + **client secret** | Graph `User.Read` (sign-in only) | Easy Auth sign-in for the controller |
 
 Principles:
 
@@ -117,6 +121,7 @@ Principles:
 | App Insights connection string | Terraform state, Container App env | Not a secret in the strict sense, but treat as sensitive | Key Vault reference / managed identity auth |
 | API tokens | Memory only | IMDS (VM) or client credentials; never written to disk or logs | Same |
 | HTTP trigger URL/token | SRE Agent, `.lab-state.json` (trigger id only) | Called with the deployer's Entra token | Store in the ITSM credential store |
+| Client secret of `drlab-scenario-controller-<s>` | Entra, Terraform state, Container App secret `microsoft-provider-authentication-secret` | Created by Terraform, used only by Easy Auth; the app code never sees it | Federated identity credential for Easy Auth (managed identity as client assertion) |
 
 `.gitignore` excludes `*.tfstate*`, `*.tfplan`, `tfplan`, `apply.log`, `*.tfvars` (except examples),
 `terraform.auto.tfvars.json`, `.lab-state.json`, `*.pfx` and `*.pem`. The agents' instructions require redacting
@@ -149,9 +154,34 @@ distribute the **root**, so renewals are transparent. The DR readiness task warn
 | `sre-dr-cus` (+ remediation) | Update the `api` A record; scale the DR Container App; change the DR APIM SKU; enable/disable Front Door origins | Delete DNS records/zones/links (instructions), NSGs, peerings, App Gateways, primary resources |
 | `sre-ops-eus2` (+ remediation) | Scale/update the primary and DR Container Apps; DNS record update; DR APIM | Front Door, network |
 | Scenario scripts | Add/remove the named fault NSG rules; toggle on-prem↔primary peerings; ingest simulated rows; change DR `APP_VERSION`; call the HTTP trigger | Anything outside the lab RGs |
-| `destroy-lab.ps1` | Delete the 4 lab RGs, the Entra apps, purge soft-deleted Key Vault/APIM | Other resources (it matches the lab prefix/suffix only) |
+| Scenario Controller | The same writes as the scenario scripts (fault NSG rules, peerings, Chaos start/cancel, DNS `api` record, Front Door origins, DR Container App) through a custom role assigned only on those resources; ingest simulated rows; fire the HTTP trigger | APIM (no SKU promotion), Key Vault, agent configuration, anything outside the lab resources |
+| `destroy-lab.ps1` | Delete the 4 lab RGs and `rg-<prefix>-control-cus`, the Entra apps and the controller custom role, purge soft-deleted Key Vault/APIM | Other resources (it matches the lab prefix/suffix only) |
 
 Every Azure write the agents make shows up in the Activity Log under their managed identity.
+
+---
+
+## Scenario Controller
+
+The [Scenario Controller](CONTROLLER.md) is the lab's only public web application. It is designed so that signing in
+is the only way in and its identity can do no more than the scenario scripts.
+
+| Control | Implementation |
+|---|---|
+| Authentication | Container Apps built-in auth (Easy Auth) with Microsoft Entra ID, `unauthenticatedClientAction = RedirectToLoginPage`. Unauthenticated `/` and `/api/*` return 302 to `login.microsoftonline.com`. Single-tenant app registration, v2 issuer, HTTPS only. |
+| Authorisation | Any user in the tenant by default. Set `controller_allowed_user_object_ids` to require app assignment and allow only listed users. |
+| Anonymous surface | `/healthz` only: health booleans, the names of failing sources and the probe mode; no lab data. |
+| Azure access | User-assigned identity, no secrets in the app. Reads are scoped to the lab RGs. Writes use the custom role `drlab-scenario-controller-<s>`, assigned only on the DNS zone, Front Door profile, DR Container App and its environment, the two primary NSGs, the primary and on-prem VNets, and the Chaos experiment. No subscription-scope role. |
+| Guard rails | Confirmation dialog on every action; one action at a time; manual failover/failback labelled as the fallback to the agents; failback refuses to run while East US 2 has active faults; no APIM SKU change from the UI. |
+| Audit | Every action is written to the container log (Log Analytics) with the signed-in user. Azure writes appear in the Activity Log under the controller identity, labelled *Scenario Controller* on its own timeline. |
+| Supply chain | Image built from this repository in the lab's own ACR (`az acr build`), pulled with the managed identity (no admin user). |
+
+**Production:**
+
+- Restrict sign-in to a group or use app assignment.
+- Put the app behind Private Link or an IP restriction.
+- Replace the Easy Auth client secret with a federated credential.
+- Require PIM activation for the users who can run fault injection.
 
 ---
 

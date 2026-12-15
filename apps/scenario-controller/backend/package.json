@@ -1,0 +1,25 @@
+{
+  "name": "@dr-lab/scenario-controller-backend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Scenario Controller API for the APIM regional failover lab: live state, runbook progress, client views and scenario actions through Azure Resource Manager with a managed identity.",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/index.js",
+    "test": "node --test dist/*.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

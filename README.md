@@ -13,6 +13,10 @@ Everything is deployed with Terraform and PowerShell 7. It ships five failure sc
 Service Health, an ITSM major-incident webhook, DR drift, full region loss) and two pre-configured SRE agents.
 An **Azure Monitor workbook** ([docs/WORKBOOK.md](docs/WORKBOOK.md)) shows in the portal who is serving traffic, the
 failover timeline with the measured RTO, regional component health, alerts and control-plane changes.
+The **Scenario Controller** ([docs/CONTROLLER.md](docs/CONTROLLER.md)) is a web console hosted in Central US,
+behind Entra sign-in. It shows a live animated architecture diagram, which runbook step the agents have reached and
+who made each change. It also has internet and on-prem client views, and lets you inject and reset the scenarios
+without a terminal.
 
 > Generic sample. Contoso is fictional. This is not a production reference architecture: see
 > [Lab shortcuts vs production](docs/SECURITY.md#lab-shortcuts-vs-production).
@@ -209,11 +213,12 @@ az login
 ./scripts/deploy.ps1 -SubscriptionId <sub-id>          # Terraform + SRE Agent configuration (60–100 min)
 ./scripts/validate.ps1                                  # both paths, DNS, probe, alerts, agents
 ./scripts/call-api.ps1 -Path both -Count 5              # see x-apim-region / x-backend-region
+terraform -chdir=infra/terraform output -raw controller_url   # Scenario Controller (Entra sign-in)
 ```
 
 Useful `deploy.ps1` switches: `-Prefix drlab`, `-SreAgentMode ReadOnly|Review|Autonomous` (default Review),
 `-SkipSreAgents`, `-SkipChaos`, `-SkipInternet` (no Front Door / App Gateways, saves ≈ $399/mo),
-`-SkipSreAgentConfig`, `-AutoApprove`.
+`-SkipSreAgentConfig`, `-SkipController` (no Scenario Controller web console, saves ≈ $45/mo), `-AutoApprove`.
 
 The configure script also creates the agent-to-agent (A2A) connections in both directions through the SRE Agent data
 plane API. Then complete the **portal-only** steps printed at the end (VNet integration of `sre-dr-cus`,
@@ -272,8 +277,10 @@ Deploy the Azure SRE Agent APIM regional failover lab from this repository.
 | `rg-drlab-primary-eus2` | East US 2 | VNet 10.10.0.0/16, APIM Developer (internal), Container Apps env + `orders-api`, App Gateway Standard_v2, DNS resolver, NSGs, Chaos Studio experiment, **SRE Agent `sre-ops-eus2`** |
 | `rg-drlab-dr-cus` | Central US | VNet 10.20.0.0/16, APIM Developer (internal), Container Apps env + `orders-api` (min 0), App Gateway, DNS resolver, **SRE Agent `sre-dr-cus`** |
 | `rg-drlab-onprem` | West US 3 | VNet 10.0.0.0/16 (peered to both regions), probe VM B2s |
+| `rg-drlab-control-cus` | Central US | **Scenario Controller**: Container Apps environment + `ca-drlab-controller`, ACR Basic, user-assigned identity ([docs/CONTROLLER.md](docs/CONTROLLER.md)); omitted with `-SkipController` |
 
-Entra ID: `drlab-orders-api-<suffix>` (API, app role) and `drlab-orders-client-<suffix>` (client credentials).
+Entra ID: `drlab-orders-api-<suffix>` (API, app role), `drlab-orders-client-<suffix>` (client credentials) and
+`drlab-scenario-controller-<suffix>` (controller sign-in).
 All values the scripts need come from `terraform output` (`infra/terraform/outputs.tf`).
 
 ### Estimated resource footprint
@@ -289,6 +296,7 @@ All values the scripts need come from `terraform output` (`infra/terraform/outpu
 | Compute | 1 VM (Standard_B2s) | On-prem probe and test client, no public IP |
 | Fault injection | 1 Chaos Studio experiment | Omitted with `-SkipChaos` |
 | SRE | 2 Azure SRE Agents | Omitted with `-SkipSreAgents` |
+| Controller | 1 resource group, 1 ACA environment, 1 Container App, 1 ACR, 1 identity, 1 Entra app, 1 custom role | Scenario Controller web console; omitted with `-SkipController` |
 
 ---
 
@@ -376,6 +384,8 @@ A 45-minute script with talk tracks is in [docs/SRE-DEMO-RUNBOOK.md](docs/SRE-DE
    (`-Count` is limited to 1–100; the internal calls run as one batch on the VM through `az vm run-command`).
    For the audience, open the workbook (`terraform -chdir=infra/terraform output -raw workbook_url`, also printed by
    `deploy.ps1`) with **Auto refresh** set to 1 minute: see [docs/WORKBOOK.md](docs/WORKBOOK.md).
+   Keep the **Scenario Controller** (`controller_url`) on screen as well. Its runbook tracker shows each failover and
+   failback step, who did it and the RTO as the agents work. See [docs/CONTROLLER.md](docs/CONTROLLER.md).
 2. **S04** to show proactive readiness, then reset it.
 3. **S02** to show the agent *not* failing over on a single signal.
 4. **S01** for the main event: approve the runbook and watch the internal path move to Central US.
@@ -430,6 +440,8 @@ Verified against the Azure Retail Prices API (2026-12-14, list prices, USD):
 Top drivers: **SRE agents** (always-on 4 AAU per agent-hour, ≈ $584/mo, billed until the agent is deleted), **DNS
 resolver inbound endpoints** (≈ $360/mo), **App Gateways** (≈ $337/mo). `-SkipInternet` saves ≈ $399/mo. A
 production-grade equivalent (APIM Premium multi-region, zone redundancy, WAF) is ≈ $7.8k/mo, mostly APIM Premium.
+The Scenario Controller adds ≈ $1.5/day (≈ $45/mo: one always-on 0.5 vCPU Container App + ACR Basic); omit it with
+`-SkipController`.
 **Destroy the lab when idle.** Details and tips are in [docs/COST.md](docs/COST.md).
 
 ---
@@ -466,14 +478,19 @@ delay), DNS still resolving the old IP, agents not receiving alerts, HTTP trigge
 ```text
 .
 ├── apps/orders-api/            Node.js sample API (Dockerfile, OpenAPI, /healthz)
+├── apps/scenario-controller/   Scenario Controller web console (React + Vite UI, Express + TypeScript API, Dockerfile)
 ├── infra/terraform/            All infrastructure (APIM, ACA, AGW, AFD, DNS, monitoring, chaos, SRE agents)
+│   ├── controller.tf           Scenario Controller: Container App, ACR, identity + RBAC, Entra sign-in
 │   └── files/workbook.json     Azure Monitor workbook template (deployed by workbook.tf)
 ├── scripts/
 │   ├── deploy.ps1              Deploy + configure
+│   ├── deploy-controller.ps1   Build the controller image in ACR and roll it out (called by deploy.ps1)
 │   ├── configure-sre-agent.ps1 Upload sre-agent/ config to both agents
 │   ├── validate.ps1, call-api.ps1, watch-lab.ps1
 │   ├── failover.ps1, failback.ps1, reset-lab.ps1, destroy-lab.ps1
 │   ├── enable-sre-remediation.ps1, simulate-major-incident.ps1
+│   ├── ask-agent.ps1           Chat with an SRE Agent from the terminal (start/continue/cancel threads)
+│   ├── sre-approvals.ps1       List what an incident thread is waiting for (pending approvals)
 │   └── lib/                    Shared helpers (common.ps1, runbook.ps1)
 ├── scenarios/                  s01…s05: inject / verify / reset (+ _common)
 ├── sre-agent/                  Agent configuration as code
@@ -493,6 +510,7 @@ delay), DNS still resolving the old IP, agents not receiving alerts, HTTP trigge
 | [AZURE-SRE-AGENT-SETUP.md](docs/AZURE-SRE-AGENT-SETUP.md) | Two agents, roles, A2A, VNet integration, HTTP trigger, remediation opt-in |
 | [SRE-DEMO-RUNBOOK.md](docs/SRE-DEMO-RUNBOOK.md) | 45-minute demo script with talk tracks |
 | [WORKBOOK.md](docs/WORKBOOK.md) | Azure Monitor workbook: who serves traffic, failover timeline and RTO, every query explained |
+| [CONTROLLER.md](docs/CONTROLLER.md) | Scenario Controller web console: live diagram, runbook progress, client views, scenario buttons, sign-in, RBAC, cost |
 | [scenarios/](docs/scenarios/README.md) | Per-scenario walkthroughs |
 | [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Known problems and fixes |
 | [SECURITY.md](docs/SECURITY.md) | Threat model, identities, lab shortcuts vs production |

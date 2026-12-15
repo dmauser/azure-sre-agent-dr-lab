@@ -14,6 +14,7 @@ of its checks.
 - [SRE Agents](#sre-agents)
 - [Failover and failback](#failover-and-failback)
 - [Scenarios](#scenarios)
+- [Scenario Controller](#scenario-controller)
 - [Complete reset](#complete-reset)
 - [Collecting diagnostics](#collecting-diagnostics)
 
@@ -199,7 +200,17 @@ If ingestion is fine but nothing fires, open the alert rule → *Preview* the qu
 | A2A connection check fails or `RemoteAgent` not added | Enable *Early access to features* on both agents, wait ~5 min for the A2A caller role, re-run `configure-sre-agent.ps1` ([setup 4a](AZURE-SRE-AGENT-SETUP.md#4a-agent-to-agent-a2a-connections-preview)) |
 | Ops agent "cannot reach dr-agent" | Outgoing connection endpoint must be `sre_dr_agent_endpoint`; incoming connection on DR must list the ops principal |
 | 403 from DR agent | The ops principal lacks *SRE Agent Agent-to-Agent Caller* on `sre-dr-cus` |
+| DR thread sits on "Ask ops agent … (Running)" for 10+ min; posting returns 422 "agent is currently busy" | The A2A call hung (seen when the ops agent was busy with another thread). Run `./scripts/ask-agent.ps1 -ThreadId <id> -Cancel -Message 'The A2A call hung - continue without it.'` |
 | During S05 | Expected — the ops agent is treated as unavailable |
+
+### Agent read commands fail
+
+| Error in the thread | Cause / fix |
+|---|---|
+| `Unsupported subcommands: keyvault` | The agent's az tool blocks Key Vault data-plane commands. Read certificate expiry from `az apim show … hostnameConfigurations` (the prompts already do this) |
+| `AuthorizationFailed … backendhealth/action` | The custom role `drlab-sre-network-diagnostics-<suffix>` is missing. Re-run `terraform apply` |
+| `vm run-command invoke` rejected as "read operations only" | The command is a write and needs approval (Review mode). The smoke test is a proposed step, not a read |
+| Az CLI write stays `Pending` | Waiting for approval in sre.azure.com or Teams. Cannot be approved over REST (`scripts/sre-approvals.ps1` lists them) |
 
 ### Agent proposes a fix but execution fails with AuthorizationFailed
 
@@ -241,6 +252,28 @@ enabled. Use `./scenarios/s01-apim-region-outage/inject.ps1 -UseScript` (same NS
 - NSG rule propagation: 30–60 s.
 - Peering re-enable (S05): 1–2 min.
 - Probe/alerts lag 2–5 min; alerts auto-resolve after the condition clears.
+
+## Scenario Controller
+
+Start with the anonymous health endpoint and the container log ([CONTROLLER.md](CONTROLLER.md#troubleshooting)):
+
+```powershell
+$o = (Get-Content .lab-state.json | ConvertFrom-Json).tf
+Invoke-RestMethod "$($o.controller_url)/healthz"        # ok, failingSources[], internetProbe
+az containerapp logs show -g $o.controller_rg -n $o.controller_app_name --tail 100 --subscription <subscription-id>
+```
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `/healthz` shows `law` or `activity` in `failingSources` just after deployment | RBAC propagation (Log Analytics returns 403 for ~3 min) | Wait; it clears without a restart |
+| `deploy-controller.ps1` fails at `npm ci` | Node.js 20+ missing | Install Node.js, or deploy with `-SkipController` |
+| `az acr build` fails with *TasksOperationsNotAllowed* or *unauthorized* | ACR Tasks not available for the subscription, or not signed in to the lab tenant | `az login --tenant <tenant-id>`; check `az acr task list-runs -r <acr> --subscription <id>` |
+| Sign-in loops or `AADSTS50011` (reply URL mismatch) | The redirect URI does not match the app URL | `terraform apply` (the URI is computed from the environment domain) |
+| `AADSTS50105` | `controller_allowed_user_object_ids` is set and does not include you | Add your object ID and apply |
+| Runbook step **done** without actor | The activity log lags 2–10 min | Wait |
+| Internet client card shows *anonymous /health/deep* in Azure | The identity has no `Orders.Read` app role yet | `terraform apply`; the role appears in new tokens within minutes |
+| Scenario action fails with `AuthorizationFailed` | Target is outside the custom role's assignments | Check `controller_action_scopes` in `controller.tf` |
+| `terraform plan` wants to change the controller image | It should not: the image is in `ignore_changes` | Do not remove the `lifecycle` block; roll out images with `deploy-controller.ps1` |
 
 ## Complete reset
 

@@ -7,8 +7,9 @@
   - Asks for confirmation unless -Force.
   - Runs `terraform destroy` in infra/terraform (ARM_SUBSCRIPTION_ID / ARM_TENANT_ID are set).
   - If there is no Terraform state (or -UseAzFallback is set, or destroy fails), deletes the resource groups
-    rg-<prefix>-global, rg-<prefix>-primary-eus2, rg-<prefix>-dr-cus, rg-<prefix>-onprem plus the two
-    Container Apps infrastructure groups with `az group delete --no-wait`.
+    rg-<prefix>-global, rg-<prefix>-primary-eus2, rg-<prefix>-dr-cus, rg-<prefix>-onprem, rg-<prefix>-control-cus
+    (Scenario Controller) plus the two Container Apps infrastructure groups with `az group delete --no-wait`,
+    and removes the controller's Entra sign-in app registration and custom role (not inside any group).
   - Purges soft-deleted Key Vaults and APIM services whose names start with the prefix (unless -SkipPurge).
   - Removes the cached outputs from .lab-state.json.
 
@@ -42,7 +43,7 @@ $tenantId = if ($tfvars['tenant_id']) { $tfvars['tenant_id'] } elseif ($state['t
     Invoke-Az @('account', 'show', '--query', 'tenantId', '-o', 'tsv') -Raw
 }
 
-$groups = @("rg-$Prefix-global", "rg-$Prefix-primary-eus2", "rg-$Prefix-dr-cus", "rg-$Prefix-onprem",
+$groups = @("rg-$Prefix-global", "rg-$Prefix-primary-eus2", "rg-$Prefix-dr-cus", "rg-$Prefix-onprem", "rg-$Prefix-control-cus",
     "rg-$Prefix-primary-eus2-aca-infra", "rg-$Prefix-dr-cus-aca-infra")
 
 Write-Step "Destroy DR lab '$Prefix' in subscription $SubscriptionId"
@@ -69,6 +70,25 @@ if (-not $tfOk) {
         if ((Invoke-Az @('group', 'exists', '-n', $rg) -Raw) -ne 'true') { Write-Info "$rg does not exist"; continue }
         Invoke-Az @('group', 'delete', '-n', $rg, '--yes', '--no-wait') -Raw | Out-Null
         Write-Ok "$rg deletion started"
+    }
+    # Scenario Controller objects that live outside the resource groups.
+    # 'az ad' does not accept --subscription, so call Microsoft Graph with a token for the lab tenant.
+    try {
+    $graph = @{ Authorization = "Bearer $(Get-AzAccessToken 'https://graph.microsoft.com')" }
+    $filter = [uri]::EscapeDataString("startswith(displayName,'$Prefix-scenario-controller-')")
+    $apps = @((Invoke-RestMethod -Headers $graph -Uri "https://graph.microsoft.com/v1.0/applications?`$filter=$filter&`$select=id,displayName").value)
+    foreach ($a in $apps) {
+        Invoke-RestMethod -Method Delete -Headers $graph -Uri "https://graph.microsoft.com/v1.0/applications/$($a.id)" | Out-Null
+        Write-Ok "Deleted app registration $($a.displayName)"
+    }
+    } catch { Write-Warn2 "Could not remove the controller app registration: $($_.Exception.Message)" }
+    $roles = @(Invoke-Az @('role', 'definition', 'list', '--custom-role-only', 'true', '--query', "[?starts_with(roleName, '$Prefix-scenario-controller-')].{name:roleName,id:id}") -AllowFail)
+    foreach ($role in $roles | Where-Object { $_ }) {
+        # A custom role can only be deleted once its assignments are gone (RG deletion is asynchronous).
+        $ids = @("$(Invoke-Az @('role', 'assignment', 'list', '--all', '--query', "[?roleDefinitionId=='$($role.id)'].id", '-o', 'tsv') -Raw -AllowFail)" -split '\r?\n' | Where-Object { $_ })
+        foreach ($id in $ids) { Invoke-Az @('role', 'assignment', 'delete', '--ids', $id) -Raw -AllowFail | Out-Null }
+        Invoke-Az @('role', 'definition', 'delete', '--name', $role.name, '--scope', "/subscriptions/$SubscriptionId/resourceGroups/rg-$Prefix-global") -Raw -AllowFail | Out-Null
+        Write-Ok "Deleted custom role $($role.name)"
     }
     Write-Warn2 'Deletion runs in the background (APIM takes 15-30 min). Re-run with -Force to purge soft-deleted resources afterwards.'
 }

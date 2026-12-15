@@ -46,7 +46,17 @@ consumer path that needs an explicit failover decision (private DNS) and an inte
 | 6 | Terminal at repo root (font size up) |
 | 7 | Architecture diagram ([docs/images/architecture.svg](images/architecture.svg)) |
 | 8 | Azure Monitor workbook **DR Lab — Regional Failover** (`terraform -chdir=infra/terraform output -raw workbook_url`), time range 1 h, **Auto refresh** 1 min: the audience-facing view of who serves traffic and the RTO ([WORKBOOK.md](WORKBOOK.md)) |
+| 9 | **Scenario Controller** (`terraform -chdir=infra/terraform output -raw controller_url`), signed in, full screen. This is the main screen for the audience: animated diagram, **Runbook progress** with actors and RTO, internet vs on-prem client views ([CONTROLLER.md](CONTROLLER.md)) |
 
+> **Tip: keep the controller on the shared screen** and switch to the SRE Agent portal only for the agent's reasoning
+> and the approval. The controller shows the effect of each approved step a few seconds later:
+>
+> - the path in the diagram moves;
+> - the runbook step turns green with *SRE Agent sre-dr-cus* as its actor;
+> - the RTO timer stops at **Mitigated**.
+>
+> You can also inject and reset every scenario from the controller's cards instead of the terminal. Each card does the
+> same as the matching `scenarios/*` script.
 Start a background call loop so the audience can watch responses change region:
 
 ```powershell
@@ -81,7 +91,8 @@ Show the architecture diagram.
 > That somebody is today an on-call engineer at 3 a.m. We'll let an SRE agent do the analysis and the paperwork,
 > and keep the human for the decision."
 
-Show the call loop: both paths answer `x-apim-region: East US 2`.
+Show the call loop: both paths answer `x-apim-region: East US 2`. On the controller, both client cards show **East US 2**
+and the runbook header says *Normal*.
 
 > "There are two agents. The ops agent in East US 2 handles application problems. The DR agent runs in **Central
 > US** — if it lived in East US 2 it would fail together with what it's supposed to rescue."
@@ -133,11 +144,16 @@ Expected agent behaviour: reads the event, checks `ApiProbe_CL` (still 100 % suc
 
 > "Now the East US 2 gateway really is unreachable — both from on-prem and from the regional App Gateway."
 
-Watch the call loop:
+Watch the call loop (or the controller's client cards):
 
 - **internet**: a few errors, then `x-apim-region: Central US` within 1–3 minutes — Front Door did it alone.
 - **internal**: failures continue. DNS still says East US 2.
 
+On the controller:
+
+- **Detect** turns green and the **RTO timer** starts.
+- The internal path in the diagram turns red at the East US 2 APIM.
+- The internet path re-routes to the Central US App Gateway.
 > "This is the key point: the internet path heals itself, the internal path does not."
 
 Alert `dr-lab-api-unreachable-internal` (Sev1) → `sre-dr-cus` opens an investigation with `regional-failover`.
@@ -162,6 +178,21 @@ If remediation roles are not granted, run the plan yourself — same commands:
 
 Call loop: internal now `x-apim-region: Central US` after ≤ 30 s (TTL). Agent posts the report.
 
+On the controller, walk the **Runbook progress** panel step by step:
+
+1. **DR warm-up**
+2. **Smoke test** (the VM run command)
+3. **DNS swap** (the DNS node pulses)
+4. **Pin internet to DR**
+5. **Verify**
+
+Each step shows its time and actor; the phase becomes **Mitigated** and the RTO stops, typically well under the
+15-minute target.
+
+> "Every one of these changes was made by the agent's managed identity, after a human approved it. The actor column
+> is read from the Azure activity log, not typed by us."
+
+The activity log adds 2–10 minutes of lag. A step can turn green from live state before its actor appears.
 ```powershell
 ./scenarios/s01-apim-region-outage/verify.ps1
 ./scenarios/s01-apim-region-outage/reset.ps1
@@ -171,6 +202,14 @@ Call loop: internal now `x-apim-region: Central US` after ≤ 30 s (TTL). Agent 
 > Talk track on failback: "Failback is a separate decision: primary must be healthy for 15 minutes first. Flapping
 > DNS is worse than staying on DR. Failback swaps DNS back and re-enables the East US 2 origin in Front Door."
 
+On the controller, the **Failback** list starts with a 15-minute **Primary healthy** countdown, then walks through:
+
+1. DNS back to primary.
+2. Re-enable the primary origin.
+3. DR back to warm standby.
+4. Verify primary.
+
+It ends in **Restored** with the total failover duration.
 ## Scenario 03 — Major incident P1 (optional, 5 min)
 
 ```powershell
@@ -234,6 +273,7 @@ unreachable over A2A — it proceeds alone. Approve; verify internal path now an
 | Front Door doesn't move **back** after reset | Expected: 10-min restore delay, and `agw-eus2` stays disabled until failback — run `./scripts/failback.ps1` |
 | Internal path still on East US 2 after failover | DNS TTL 30 s + client cache — wait 30–60 s, re-run call |
 | Chaos experiment fails to start | `./scenarios/s01-apim-region-outage/inject.ps1 -UseScript` |
+| Scenario Controller unavailable or stale | Switch to the workbook and `./scripts/watch-lab.ps1`; check `<controller_url>/healthz` later ([TROUBLESHOOTING.md](TROUBLESHOOTING.md#scenario-controller)) |
 | Everything is a mess | `./scripts/reset-lab.ps1` (2–3 min), then `./scripts/validate.ps1` |
 
 ## Timing reference

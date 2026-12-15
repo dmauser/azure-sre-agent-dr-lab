@@ -78,6 +78,7 @@ Both identities (UAMI and system) of both agents get, on all four resource group
 | Reader | Topology: APIM, Container Apps, DNS records, Front Door, App Gateways, NSGs, peerings |
 | Monitoring Reader | Alerts, metrics, Front Door/App Gateway health |
 | Log Analytics Reader | `ApiProbe_CL`, `SimulatedServiceHealth_CL`, App Insights, APIM gateway logs |
+| `drlab-sre-network-diagnostics-<suffix>` (custom, primary + DR RGs only) | `az network application-gateway show-backend-health`. Live backend health is a POST action (`applicationGateways/backendhealth/action`) that no built-in reader role includes. It only runs probes and changes nothing. Terraform `azurerm_role_definition.sre_network_diagnostics` |
 
 **No write role is granted by default.** `scripts/enable-sre-remediation.ps1` adds least-privilege write roles
 ([section 8](#8-enabling-remediation-optional)).
@@ -289,11 +290,24 @@ Production wiring: a ServiceNow business rule or Flow Designer action calls the 
 | Agent | `sre-dr-cus` |
 | Task | `dr-readiness-daily` → subagent `dr-readiness` |
 | Schedule | `0 13 * * *` (13:00 UTC) |
-| Checks | DR APIM health, ACA config parity (`APP_VERSION`), Key Vault certificate expiry, DNS TTL, Front Door origin state, both resolvers, DR min replicas, recent probe success through `api-cus` |
+| Checks | DR APIM health, ACA config parity (`APP_VERSION`), APIM hostname certificate expiry (from `az apim show`; the agent's CLI tool blocks `az keyvault`), App Gateway backend health, DNS TTL, Front Door origin state, both resolvers, DR min replicas, recent probe success through `api-cus` |
 | Result | READY / DEGRADED / NOT READY with a table of findings and the fix commands |
 
 Run it on demand: *Builder* → *Scheduled tasks* → `dr-readiness-daily` → **Run now**, or in chat
-*"Run the DR readiness check now."* Scenario S04 (config drift) is designed to be caught by this task.
+*"Run the DR readiness check now."* From a terminal:
+
+```powershell
+./scripts/ask-agent.ps1 -Message 'Run the /agent dr-readiness check now and give a GO/NO-GO verdict for failover.'
+```
+
+Scenario S04 (config drift) is designed to be caught by this task.
+
+### Driving the agents from a terminal
+
+| Script | What it does |
+|---|---|
+| `scripts/ask-agent.ps1 -Agent dr\|ops -Message '...'` | Starts a thread (`POST /api/v1/threads`) and streams each az call and the final answer. Add `-ThreadId` to continue an existing thread. Add `-Cancel` to stop a stuck turn first (`POST /api/v1/threads/{id}/cancel`), e.g. a hung A2A call. |
+| `scripts/sre-approvals.ps1 [-ThreadId] [-Watch]` | Lists what an incident thread is waiting for. **Az CLI writes cannot be approved over REST.** They show `azCliExecution.status = Pending` with no approval object, and every approve route returns 405. Approve them in [sre.azure.com](https://sre.azure.com) or Teams. For an unattended rehearsal, run `failover.ps1` / `failback.ps1` instead. |
 
 ## 7. Smoke-test the agents
 

@@ -24,4 +24,4 @@ Then:
 2. If it is a regional event, propose the internal failover runbook (warm DR, smoke test, DNS swap) step by step and wait for approval of each step.
    Report that the internet path fails over automatically and its current state.
 3. If it is not regional, say who should own it (ops agent / identity team) and why.
-4. End with a status update the incident commander can paste into {payload.incidentNumber} (use the communications template in the DR runbook).
+4. End with a status update the incident commander can paste into {payload.incidentNumber}. Load the knowledge file `dr-runbook.md` and use its "Communications templates" section.

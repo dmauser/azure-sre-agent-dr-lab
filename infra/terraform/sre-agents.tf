@@ -187,3 +187,31 @@ resource "azurerm_role_assignment" "sre_a2a_caller" {
   principal_id       = azurerm_user_assigned_identity.sre[each.key].principal_id
   principal_type     = "ServicePrincipal"
 }
+
+# Reader cannot call App Gateway backend health (it is a POST action), which the
+# DR readiness check (#11) and the frontdoor-origin-health skill rely on.
+resource "azurerm_role_definition" "sre_network_diagnostics" {
+  count       = var.deploy_sre_agents ? 1 : 0
+  name        = "${var.prefix}-sre-network-diagnostics-${local.s}"
+  scope       = "/subscriptions/${var.subscription_id}"
+  description = "Read-only diagnostic actions that Reader does not include (App Gateway backend health)."
+  permissions {
+    actions = [
+      "Microsoft.Network/applicationGateways/backendhealth/action",
+      "Microsoft.Network/applicationGateways/getBackendHealthOnDemand/action",
+    ]
+  }
+  assignable_scopes = [azurerm_resource_group.region["primary"].id, azurerm_resource_group.region["dr"].id]
+}
+
+resource "azurerm_role_assignment" "sre_network_diagnostics" {
+  for_each = var.deploy_sre_agents ? merge([
+    for ak, a in local.sre_agents : {
+      for rk in ["primary", "dr"] : "${ak}-${rk}" => { agent = ak, region = rk }
+    }
+  ]...) : {}
+  scope              = azurerm_resource_group.region[each.value.region].id
+  role_definition_id = azurerm_role_definition.sre_network_diagnostics[0].role_definition_resource_id
+  principal_id       = azurerm_user_assigned_identity.sre[each.value.agent].principal_id
+  principal_type     = "ServicePrincipal"
+}

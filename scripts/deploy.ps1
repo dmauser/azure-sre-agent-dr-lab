@@ -10,6 +10,7 @@
   4. Runs terraform init + apply (ARM_SUBSCRIPTION_ID / ARM_TENANT_ID set for this process only).
   5. Caches the Terraform outputs in .lab-state.json (sensitive outputs are never written to disk).
   6. Configures both Azure SRE Agents (scripts\configure-sre-agent.ps1) when they were deployed.
+  7. Builds the Scenario Controller image in ACR and rolls it out (scripts\deploy-controller.ps1) unless -SkipController.
 
   API Management in internal VNet mode takes 45-90 minutes per instance (both regions deploy in parallel).
   Re-runnable: terraform apply is idempotent.
@@ -24,6 +25,8 @@
   Do not deploy the Chaos Studio experiment (S01 then uses the script fallback).
 .PARAMETER SkipInternet
   Do not deploy Front Door + Application Gateways (internet path).
+.PARAMETER SkipController
+  Do not deploy the Scenario Controller web console (deploy_controller = false).
 .PARAMETER AutoApprove
   Pass -auto-approve to terraform apply.
 
@@ -40,6 +43,7 @@ param(
     [switch]$SkipSreAgents,
     [switch]$SkipChaos,
     [switch]$SkipInternet,
+    [switch]$SkipController,
     [switch]$SkipSreAgentConfig,
     [switch]$AutoApprove
 )
@@ -92,6 +96,7 @@ $tfvars['deploy_sre_agents'] = (-not $SkipSreAgents)
 $tfvars['sre_agent_mode'] = $SreAgentMode
 $tfvars['deploy_chaos'] = (-not $SkipChaos)
 $tfvars['deploy_internet_ingress'] = (-not $SkipInternet)
+$tfvars['deploy_controller'] = (-not $SkipController)
 $tfvars | ConvertTo-Json -Depth 5 | Set-Content -Path $tfvarsPath -Encoding utf8NoBOM
 Write-Ok (($tfvars.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')
 
@@ -99,7 +104,7 @@ $state = Get-LabState
 $state.subscriptionId = $SubscriptionId
 $state.tenantId = $tenantId
 $state.prefix = $Prefix
-$state.deployFlags = @{ sreAgents = (-not $SkipSreAgents); chaos = (-not $SkipChaos); internet = (-not $SkipInternet); sreAgentMode = $SreAgentMode }
+$state.deployFlags = @{ sreAgents = (-not $SkipSreAgents); chaos = (-not $SkipChaos); internet = (-not $SkipInternet); controller = (-not $SkipController); sreAgentMode = $SreAgentMode }
 Save-LabState $state
 
 # --- 3. Terraform init + apply -------------------------------------------------------------------
@@ -142,9 +147,16 @@ if ($agentsDeployed -and -not $SkipSreAgentConfig) {
     }
 } elseif (-not $agentsDeployed) { Write-Warn2 'SRE Agents not deployed (-SkipSreAgents); skipping agent configuration.' }
 
+# --- 6. Scenario Controller image ----------------------------------------------------------------
+# Terraform created the app on a placeholder image; build the console and roll it out.
+if ($o['controller_app_name']) {
+    & (Join-Path $PSScriptRoot 'deploy-controller.ps1') -SubscriptionId $SubscriptionId
+}
+
 Write-Step "Done in $([int]((Get-Date) - $started).TotalMinutes) min"
 Write-Host "  Internal API : https://$($o['api_hostname'])/orders-api/orders (from the on-prem VM)"
 if ($o['frontdoor_endpoint_hostname']) { Write-Host "  Internet API : https://$($o['frontdoor_endpoint_hostname'])/orders-api/orders" }
 if ($agentsDeployed) { Write-Host "  SRE Agents   : https://sre.azure.com  ($($o['sre_ops_agent_name']), $($o['sre_dr_agent_name']))" }
 if ($o['workbook_url']) { Write-Host "  Workbook     : $($o['workbook_url'])" }
+if ($o['controller_url']) { Write-Host "  Controller   : $($o['controller_url'])  (Scenario Controller, Entra sign-in)" }
 Write-Host '  Next         : ./scripts/validate.ps1   then   ./scripts/call-api.ps1 -Path both'
