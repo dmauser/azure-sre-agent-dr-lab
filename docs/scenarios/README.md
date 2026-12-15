@@ -67,6 +67,7 @@ Useful helpers:
 | `./scripts/failover.ps1` / `./scripts/failback.ps1` | Break-glass runbook (same steps the DR agent proposes), `-WhatIf` supported |
 | `./scripts/reset-lab.ps1` | All scenario resets + failback + baseline enforcement |
 | `./scripts/validate.ps1` | End-to-end health check of the lab |
+| Workbook **DR Lab — Regional Failover** (`terraform -chdir=infra/terraform output -raw workbook_url`) | Where to watch in the portal: who serves each path now, serving region over time, failover timeline with RTO, alerts, Chaos executions and DNS / Front Door changes ([WORKBOOK.md](../WORKBOOK.md)) |
 
 ## Page structure
 

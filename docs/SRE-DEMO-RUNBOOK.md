@@ -45,6 +45,7 @@ consumer path that needs an explicit failover decision (private DNS) and an inte
 | 5 | Private DNS zone `contoso.internal` → record set `api` |
 | 6 | Terminal at repo root (font size up) |
 | 7 | Architecture diagram ([docs/images/architecture.svg](images/architecture.svg)) |
+| 8 | Azure Monitor workbook **DR Lab — Regional Failover** (`terraform -chdir=infra/terraform output -raw workbook_url`), time range 1 h, **Auto refresh** 1 min: the audience-facing view of who serves traffic and the RTO ([WORKBOOK.md](WORKBOOK.md)) |
 
 Start a background call loop so the audience can watch responses change region:
 

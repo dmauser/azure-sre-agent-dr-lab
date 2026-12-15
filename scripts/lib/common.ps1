@@ -174,7 +174,7 @@ function Get-TfOutputs {
 function Get-TfSecretOutput([Parameter(Mandatory)][string]$Name) {
     if (-not (Get-Command terraform -ErrorAction SilentlyContinue)) { throw 'terraform is not on PATH' }
     $value = & terraform "-chdir=$script:TfDir" output -raw $Name 2>$null
-    if ($LASTEXITCODE -ne 0) { throw "terraform output $Name failed (is the state available in $script:TfDir?)" }
+    if ($LASTEXITCODE -ne 0) { throw "terraform output $Name failed (is the state available in ${script:TfDir}?)" }
     return ($value -join "`n").Trim()
 }
 

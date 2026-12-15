@@ -146,4 +146,5 @@ Write-Step "Done in $([int]((Get-Date) - $started).TotalMinutes) min"
 Write-Host "  Internal API : https://$($o['api_hostname'])/orders-api/orders (from the on-prem VM)"
 if ($o['frontdoor_endpoint_hostname']) { Write-Host "  Internet API : https://$($o['frontdoor_endpoint_hostname'])/orders-api/orders" }
 if ($agentsDeployed) { Write-Host "  SRE Agents   : https://sre.azure.com  ($($o['sre_ops_agent_name']), $($o['sre_dr_agent_name']))" }
+if ($o['workbook_url']) { Write-Host "  Workbook     : $($o['workbook_url'])" }
 Write-Host '  Next         : ./scripts/validate.ps1   then   ./scripts/call-api.ps1 -Path both'

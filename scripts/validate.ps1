@@ -11,6 +11,7 @@
     - ApiProbe_CL has rows from the last 10 minutes
     - internet path through Front Door: 200 with token, 401 anonymous (unless internet ingress is off)
     - dr-lab-* alert rules exist, Chaos experiment exists (if enabled), SRE agents exist (if deployed)
+    - the "DR Lab - Regional Failover" Azure Monitor workbook exists and has content
 
 .EXAMPLE
   ./scripts/validate.ps1
@@ -131,6 +132,13 @@ if ($o['chaos_experiment_id']) {
     Test-Check 'Chaos experiment' {
         $e = Invoke-AzRest -Method get -Url "$($o['chaos_experiment_id'])?api-version=2024-01-01"
         New-CheckResult ([bool]$e) "$($e['name']) ($($e['properties']['provisioningState']))"
+    }
+}
+if ($o['workbook_id']) {
+    Test-Check 'Workbook (DR Lab - Regional Failover)' {
+        $w = Invoke-AzRest -Method get -Url $o['workbook_id'] -UrlParameters @('api-version=2022-04-01', 'canFetchContent=true')
+        $items = @(($w['properties']['serializedData'] | ConvertFrom-Json).items).Count
+        New-CheckResult ($items -gt 0) "$($w['properties']['displayName']) ($items sections)"
     }
 }
 foreach ($a in 'ops', 'dr') {

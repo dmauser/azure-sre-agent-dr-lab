@@ -1,0 +1,1214 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "# DR Lab: API Management regional failover\n\nLive view of the **Contoso Orders API** across **${primary_region_name}** (production) and **${dr_region_name}** (DR). Every panel is driven by real\ntelemetry in `${law_name}`: the on-premises probe (`ApiProbe_CL`, both paths every 30 s), APIM gateway logs,\nApp Gateway and Front Door diagnostics, Azure Monitor alerts and the Azure activity log.\n\n```text\n INTERNAL  on-prem VM ──► private DNS ${api_hostname} ──A──► ${primary_ip} APIM ${primary_region_name} ──► orders-api (${primary_region_name})\n (manual)                                        └─ failover ─► ${dr_ip} APIM ${dr_region_name}  ──► orders-api (${dr_region_name})\n\n INTERNET  client ──► Front Door ${afd_profile} ──► App Gateway agw-eus2 (priority 1) ──► APIM ${primary_region_name}\n (auto)                                         └──► App Gateway agw-cus  (priority 2) ──► APIM ${dr_region_name}\n```\n\n| Colour | Meaning |\n|---|---|\n| <span style=\"color:#2e7d32\">**green**</span> | Served by **${primary_region_name}** (primary): normal state |\n| <span style=\"color:#ef6c00\">**amber**</span> | Served by **${dr_region_name}** (DR): failed over |\n| <span style=\"color:#c62828\">**red**</span> | The probe is failing (no response, 5xx, 404 …) |\n\n**How to read a failover:** the *Serving region* bars turn red (first failure), then amber (DR serving). For the\ninternal path the amber starts when the DNS record flips to `${dr_ip}`; the difference is the **RTO** in\n*Failover timeline*. Front Door shifts the internet path by itself within a minute. Set **Auto refresh** (toolbar) to 1 min\nduring a demo.\n\n[Architecture](${repo_url}/blob/main/docs/ARCHITECTURE.md) ·\n[Workbook guide](${repo_url}/blob/main/docs/WORKBOOK.md) ·\n[Demo runbook](${repo_url}/blob/main/docs/SRE-DEMO-RUNBOOK.md) ·\n[Scenarios](${repo_url}/blob/main/docs/scenarios/README.md)"
+      },
+      "name": "header"
+    },
+    {
+      "type": 9,
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "crossComponentResources": [
+          "${workspace_id}"
+        ],
+        "parameters": [
+          {
+            "id": "b6a6e7c1-1f0a-4d0b-9a7e-1d1c7d1a0001",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time range",
+            "type": 4,
+            "isRequired": true,
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 900000
+                },
+                {
+                  "durationMs": 1800000
+                },
+                {
+                  "durationMs": 3600000
+                },
+                {
+                  "durationMs": 14400000
+                },
+                {
+                  "durationMs": 43200000
+                },
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 172800000
+                },
+                {
+                  "durationMs": 604800000
+                }
+              ],
+              "allowCustom": true
+            },
+            "value": {
+              "durationMs": 14400000
+            }
+          },
+          {
+            "id": "b6a6e7c1-1f0a-4d0b-9a7e-1d1c7d1a0002",
+            "version": "KqlParameterItem/1.0",
+            "name": "ActivityScope",
+            "label": "Activity log scope",
+            "type": 2,
+            "isRequired": true,
+            "typeSettings": {
+              "showDefault": false
+            },
+            "jsonData": "[{\"value\": \"${rg_global}\", \"label\": \"${rg_global} (DNS, Front Door, alerts)\", \"selected\": true}, {\"value\": \"${rg_dr}\", \"label\": \"${rg_dr} (DR APIM / Container App / App Gateway)\"}, {\"value\": \"${rg_primary}\", \"label\": \"${rg_primary} (Chaos, primary APIM / NSG)\"}]",
+            "value": "${rg_global}"
+          }
+        ],
+        "style": "pills",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces"
+      },
+      "name": "parameters"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "1. Who is serving traffic now",
+        "expandable": true,
+        "expanded": true,
+        "items": [
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiProbe_CL\n| summarize arg_max(TimeGenerated, *) by Target\n| extend State = case(Status != 200, 'FAILING', ApimRegion == '${primary_region_name}', '${primary_region_name} (primary)', ApimRegion == '${dr_region_name}', '${dr_region_name} (DR)', 'Unknown')\n| extend Path = iff(Target == 'internal', 'Internal: ${api_hostname} (private DNS)', 'Internet: Front Door > App Gateway')\n| extend Detail = strcat('HTTP ', Status, ' | backend ', coalesce(BackendRegion, '-'), iff(isnotempty(ResolvedIp), strcat(' | DNS ', ResolvedIp), ''), ' | ', LatencyMs, ' ms')\n| extend Updated = strcat('probe ', datetime_diff('second', now(), TimeGenerated), ' s ago, v', coalesce(AppVersion, '-'))\n| project Target, Path, State, Detail, Updated, Status, ApimRegion, BackendRegion, ResolvedIp, LatencyMs, LastProbe = TimeGenerated, Error\n| order by Target asc",
+              "size": 4,
+              "title": "Who is serving traffic now (latest probe per path)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "tiles",
+              "noDataMessage": "No data in the selected time range.",
+              "tileSettings": {
+                "titleContent": {
+                  "columnMatch": "Path",
+                  "formatter": 1
+                },
+                "leftContent": {
+                  "columnMatch": "State",
+                  "formatter": 18,
+                  "formatOptions": {
+                    "thresholdsOptions": "colors",
+                    "thresholdsGrid": [
+                      {
+                        "operator": "==",
+                        "thresholdValue": "${primary_region_name} (primary)",
+                        "representation": "green",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "${dr_region_name} (DR)",
+                        "representation": "orange",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "FAILING",
+                        "representation": "redBright",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "Default",
+                        "thresholdValue": null,
+                        "representation": "gray",
+                        "text": "{0}{1}"
+                      }
+                    ]
+                  }
+                },
+                "secondaryContent": {
+                  "columnMatch": "Detail",
+                  "formatter": 1
+                },
+                "subtitleContent": {
+                  "columnMatch": "Updated",
+                  "formatter": 1
+                },
+                "showBorder": true,
+                "size": "auto"
+              }
+            },
+            "name": "now-tiles",
+            "customWidth": "60"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiProbe_CL\n| summarize Probes = count(), Ok = countif(Status == 200), P95 = percentile(iff(Status == 200, LatencyMs, int(null)), 95), Regions = make_set_if(ApimRegion, Status == 200) by Target\n| extend Availability = round(100.0 * Ok / Probes, 2), Failed = Probes - Ok, RegionsServed = strcat_array(Regions, ' + ')\n| extend Summary = strcat(Failed, ' failed of ', Probes, ' probes | p95 ', P95, ' ms')\n| project Target, Availability, Summary, RegionsServed, Probes, Failed, P95\n| order by Target asc",
+              "size": 4,
+              "title": "Availability in the selected time range",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "tiles",
+              "noDataMessage": "No data in the selected time range.",
+              "tileSettings": {
+                "titleContent": {
+                  "columnMatch": "Target",
+                  "formatter": 1
+                },
+                "leftContent": {
+                  "columnMatch": "Availability",
+                  "formatter": 12,
+                  "formatOptions": {
+                    "palette": "redGreen",
+                    "min": 90,
+                    "max": 100
+                  },
+                  "numberFormat": {
+                    "unit": 1,
+                    "options": {
+                      "style": "decimal",
+                      "maximumFractionDigits": 2
+                    }
+                  }
+                },
+                "secondaryContent": {
+                  "columnMatch": "Summary",
+                  "formatter": 1
+                },
+                "subtitleContent": {
+                  "columnMatch": "RegionsServed",
+                  "formatter": 1
+                },
+                "showBorder": true,
+                "size": "auto"
+              }
+            },
+            "name": "kpi-tiles",
+            "customWidth": "40"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiProbe_CL\n| summarize arg_max(TimeGenerated, *) by Target\n| extend State = case(Status != 200, 'FAILING', ApimRegion == '${primary_region_name}', '${primary_region_name} (primary)', ApimRegion == '${dr_region_name}', '${dr_region_name} (DR)', 'Unknown')\n| project Target, State, Status, ApimRegion, BackendRegion, ResolvedIp, LatencyMs, AppVersion, LastProbe = TimeGenerated, Url, Error\n| order by Target asc",
+              "size": 4,
+              "title": "Latest probe details",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No data in the selected time range.",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "State",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "${primary_region_name} (primary)",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "${dr_region_name} (DR)",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "FAILING",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "Error",
+                    "formatter": 1,
+                    "formatOptions": {
+                      "customColumnWidthSetting": "40ch"
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "now-grid"
+          }
+        ]
+      },
+      "name": "grp-now"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "2. Serving region, latency and errors over time",
+        "expandable": true,
+        "expanded": true,
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "Each bar is one time bucket of probe results. **Green → red → amber** is a failover; **amber → green** is a failback."
+            },
+            "name": "time-help"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiProbe_CL\n| where Target == 'internal'\n| extend Serving = case(Status != 200, 'Failed', ApimRegion == '${primary_region_name}', '${primary_region_name} (primary)', ApimRegion == '${dr_region_name}', '${dr_region_name} (DR)', 'Other')\n| summarize Probes = count() by bin(TimeGenerated, {TimeRange:grain}), Serving\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "Serving region over time: internal path",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "barchart",
+              "noDataMessage": "No data in the selected time range.",
+              "chartSettings": {
+                "xAxis": "TimeGenerated",
+                "yAxis": [
+                  "Probes"
+                ],
+                "group": "Serving",
+                "createOtherGroup": 0,
+                "showLegend": true,
+                "seriesLabelSettings": [
+                  {
+                    "seriesName": "${primary_region_name} (primary)",
+                    "color": "green"
+                  },
+                  {
+                    "seriesName": "${dr_region_name} (DR)",
+                    "color": "orange"
+                  },
+                  {
+                    "seriesName": "Failed",
+                    "color": "redBright"
+                  },
+                  {
+                    "seriesName": "Other",
+                    "color": "gray"
+                  }
+                ]
+              }
+            },
+            "name": "serving-internal",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiProbe_CL\n| where Target == 'internet'\n| extend Serving = case(Status != 200, 'Failed', ApimRegion == '${primary_region_name}', '${primary_region_name} (primary)', ApimRegion == '${dr_region_name}', '${dr_region_name} (DR)', 'Other')\n| summarize Probes = count() by bin(TimeGenerated, {TimeRange:grain}), Serving\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "Serving region over time: internet path",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "barchart",
+              "noDataMessage": "No data in the selected time range.",
+              "chartSettings": {
+                "xAxis": "TimeGenerated",
+                "yAxis": [
+                  "Probes"
+                ],
+                "group": "Serving",
+                "createOtherGroup": 0,
+                "showLegend": true,
+                "seriesLabelSettings": [
+                  {
+                    "seriesName": "${primary_region_name} (primary)",
+                    "color": "green"
+                  },
+                  {
+                    "seriesName": "${dr_region_name} (DR)",
+                    "color": "orange"
+                  },
+                  {
+                    "seriesName": "Failed",
+                    "color": "redBright"
+                  },
+                  {
+                    "seriesName": "Other",
+                    "color": "gray"
+                  }
+                ]
+              }
+            },
+            "name": "serving-internet",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiProbe_CL\n| where Status == 200\n| summarize p50 = percentile(LatencyMs, 50) by bin(TimeGenerated, {TimeRange:grain}), Target\n| project TimeGenerated, Series = strcat(Target, ' p50'), Ms = p50\n| union (ApiProbe_CL | where Status == 200 | summarize p95 = percentile(LatencyMs, 95) by bin(TimeGenerated, {TimeRange:grain}), Target | project TimeGenerated, Series = strcat(Target, ' p95'), Ms = p95)\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "Probe latency p50 / p95 (successful calls, ms)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "timechart",
+              "noDataMessage": "No data in the selected time range.",
+              "chartSettings": {
+                "showLegend": true,
+                "ySettings": {
+                  "min": 0
+                }
+              }
+            },
+            "name": "latency",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiProbe_CL\n| summarize ErrorRate = round(100.0 * countif(Status != 200) / count(), 1) by bin(TimeGenerated, {TimeRange:grain}), Target\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "Probe error rate (% non-200)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "timechart",
+              "noDataMessage": "No data in the selected time range.",
+              "chartSettings": {
+                "showLegend": true,
+                "ySettings": {
+                  "min": 0,
+                  "max": 100
+                },
+                "seriesLabelSettings": [
+                  {
+                    "seriesName": "internal",
+                    "color": "purple"
+                  },
+                  {
+                    "seriesName": "internet",
+                    "color": "blue"
+                  }
+                ]
+              }
+            },
+            "name": "error-rate",
+            "customWidth": "50"
+          }
+        ]
+      },
+      "name": "grp-time"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "3. Failover timeline and RTO",
+        "expandable": true,
+        "expanded": true,
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "**RTO** = first successful probe after the outage − first failed probe, per path. The internal path recovers only\nwhen someone (the DR agent, after approval, or `scripts/failover.ps1`) repoints `${api_hostname}` to `${dr_ip}`:\nthe *DNS switch* column shows when the probe first resolved the new IP. The internet path is shifted by Front Door\nhealth probes without human action. A failback without an outage shows up in the timeline as *Failback to primary*\n(no incident row). Single failed probes are listed too; they are usually transient blips."
+            },
+            "name": "rto-help"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let probes = ApiProbe_CL | project TimeGenerated, Target, Ok = Status == 200, ApimRegion, ResolvedIp;\nlet dns = probes\n| where isnotempty(ResolvedIp)\n| order by Target asc, TimeGenerated asc\n| extend PrevIp = iff(prev(Target) == Target, prev(ResolvedIp), '')\n| where isnotempty(PrevIp) and PrevIp != ResolvedIp\n| project Target, DnsSwitch = TimeGenerated;\nprobes\n| order by Target asc, TimeGenerated asc\n| extend PrevOk = iff(prev(Target) == Target, prev(Ok), true), PrevRegion = iff(prev(Target) == Target, prev(ApimRegion), '')\n| where Ok != PrevOk\n| extend NextTarget = next(Target), NextTime = next(TimeGenerated), NextRegion = next(ApimRegion)\n| where not(Ok)\n| project Target, FirstFailure = TimeGenerated, RegionBefore = PrevRegion, Recovered = iff(NextTarget == Target, NextTime, datetime(null)), RegionAfter = iff(NextTarget == Target, NextRegion, '')\n| join kind=leftouter dns on Target\n| extend DnsSwitch = iff(DnsSwitch between (FirstFailure .. coalesce(Recovered, now())), DnsSwitch, datetime(null))\n| summarize DnsSwitch = min(DnsSwitch) by Target, FirstFailure, RegionBefore, Recovered, RegionAfter\n| extend RtoMin = round(datetime_diff('second', coalesce(Recovered, now()), FirstFailure) / 60.0, 1)\n| extend DnsAfterMin = round(datetime_diff('second', DnsSwitch, FirstFailure) / 60.0, 1)\n| extend Outcome = case(isnull(Recovered), 'Ongoing', RegionAfter == '${dr_region_name}' and RegionBefore != '${dr_region_name}', 'Failover to DR', RegionAfter == '${primary_region_name}' and RegionBefore == '${dr_region_name}', 'Back to primary', 'Recovered in place')\n| project Target, Outcome, FirstFailure, DnsSwitch, Recovered, RtoMin, DnsAfterMin, RegionBefore, RegionAfter\n| order by FirstFailure desc",
+              "size": 0,
+              "title": "Incidents and RTO (per probe path)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No data in the selected time range.",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Outcome",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Failover to DR",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Back to primary",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Recovered in place",
+                          "representation": "blue",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Ongoing",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "RtoMin",
+                    "formatter": 8,
+                    "formatOptions": {
+                      "palette": "greenRed",
+                      "min": 0,
+                      "max": 15
+                    }
+                  }
+                ],
+                "labelSettings": [
+                  {
+                    "columnId": "FirstFailure",
+                    "label": "First failure (UTC)"
+                  },
+                  {
+                    "columnId": "DnsSwitch",
+                    "label": "DNS switch (UTC)"
+                  },
+                  {
+                    "columnId": "Recovered",
+                    "label": "First success (UTC)"
+                  },
+                  {
+                    "columnId": "RtoMin",
+                    "label": "RTO (min)"
+                  },
+                  {
+                    "columnId": "DnsAfterMin",
+                    "label": "DNS switch after (min)"
+                  },
+                  {
+                    "columnId": "RegionBefore",
+                    "label": "Region before"
+                  },
+                  {
+                    "columnId": "RegionAfter",
+                    "label": "Region after"
+                  }
+                ]
+              }
+            },
+            "name": "rto"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let probes = ApiProbe_CL | project TimeGenerated, Target, Ok = Status == 200, Status, ApimRegion, ResolvedIp, Error;\nlet transitions = probes\n| order by Target asc, TimeGenerated asc\n| extend PrevOk = iff(prev(Target) == Target, prev(Ok), true)\n| where Ok != PrevOk\n| project TimeGenerated, Target, Event = iff(Ok, 'Recovered', 'First failure'), Detail = iff(Ok, strcat('HTTP 200 from APIM ', ApimRegion), strcat('HTTP ', Status, ' ', substring(Error, 0, 80)));\nlet regionSwitch = probes\n| where Ok and isnotempty(ApimRegion)\n| order by Target asc, TimeGenerated asc\n| extend PrevRegion = iff(prev(Target) == Target, prev(ApimRegion), '')\n| where isnotempty(PrevRegion) and PrevRegion != ApimRegion\n| project TimeGenerated, Target, Event = iff(ApimRegion == '${dr_region_name}', 'Serving from DR', 'Failback to primary'), Detail = strcat(PrevRegion, ' > ', ApimRegion);\nlet dnsSwitch = probes\n| where isnotempty(ResolvedIp)\n| order by Target asc, TimeGenerated asc\n| extend PrevIp = iff(prev(Target) == Target, prev(ResolvedIp), '')\n| where isnotempty(PrevIp) and PrevIp != ResolvedIp\n| project TimeGenerated, Target, Event = 'DNS record changed', Detail = strcat('${api_hostname} ', PrevIp, ' > ', ResolvedIp);\nunion transitions, regionSwitch, dnsSwitch\n| order by TimeGenerated desc",
+              "size": 0,
+              "title": "Failover timeline (probe state changes, region switches, DNS changes)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No data in the selected time range.",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Event",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "First failure",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Recovered",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Serving from DR",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Failback to primary",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "DNS record changed",
+                          "representation": "blue",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "labelSettings": [
+                  {
+                    "columnId": "TimeGenerated",
+                    "label": "Time (UTC)"
+                  }
+                ]
+              }
+            },
+            "name": "timeline"
+          }
+        ]
+      },
+      "name": "grp-timeline"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "4. Regional components: APIM, Front Door, App Gateway, Container Apps",
+        "expandable": true,
+        "expanded": true,
+        "items": [
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiManagementGatewayLogs\n| summarize Requests = count() by bin(TimeGenerated, {TimeRange:grain}), Region\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "APIM gateway requests by region",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "timechart",
+              "noDataMessage": "No data in the selected time range.",
+              "chartSettings": {
+                "showLegend": true,
+                "seriesLabelSettings": [
+                  {
+                    "seriesName": "${primary_region_name}",
+                    "color": "green"
+                  },
+                  {
+                    "seriesName": "${dr_region_name}",
+                    "color": "orange"
+                  }
+                ]
+              }
+            },
+            "name": "apim-requests",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiManagementGatewayLogs\n| where ResponseCode >= 400 or ResponseCode == 0\n| summarize Errors = count() by bin(TimeGenerated, {TimeRange:grain}), Series = strcat(Region, iff(ResponseCode >= 500 or ResponseCode == 0, ' 5xx', ' 4xx'))\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "APIM gateway errors by region (4xx / 5xx)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "timechart",
+              "noDataMessage": "No APIM errors in the selected time range.",
+              "chartSettings": {
+                "showLegend": true
+              }
+            },
+            "name": "apim-errors",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiManagementGatewayLogs\n| summarize Requests = count(), Errors5xx = countif(ResponseCode >= 500 or ResponseCode == 0), Errors4xx = countif(ResponseCode between (400 .. 499)), P95TotalMs = percentile(TotalTime, 95), LastSeen = max(TimeGenerated) by Region, ApiId\n| extend ApiId = iff(isempty(ApiId), '(unmatched)', ApiId), SuccessPct = round(100.0 * (Requests - Errors5xx) / Requests, 2)\n| project Region, ApiId, Requests, SuccessPct, Errors5xx, Errors4xx, P95TotalMs, LastSeen\n| order by Region asc, Requests desc",
+              "size": 0,
+              "title": "APIM gateway summary by region and API",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No data in the selected time range.",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Requests",
+                    "formatter": 4,
+                    "formatOptions": {
+                      "palette": "blue"
+                    }
+                  },
+                  {
+                    "columnMatch": "SuccessPct",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": ">=",
+                          "thresholdValue": "99",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": ">=",
+                          "thresholdValue": "90",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "apim-table"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "AzureDiagnostics\n| where Category == 'FrontDoorHealthProbeLog'\n| extend Origin = tostring(split(originName_s, '.')[0])\n| summarize HealthyPct = round(100.0 * countif(httpStatusCode_s == '200') / count(), 1) by bin(TimeGenerated, {TimeRange:grain}), Origin\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "Front Door health probes: % healthy per origin",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "timechart",
+              "noDataMessage": "No Front Door health-probe logs (internet ingress disabled or diagnostics not yet flowing).",
+              "chartSettings": {
+                "showLegend": true,
+                "ySettings": {
+                  "min": 0,
+                  "max": 100
+                }
+              }
+            },
+            "name": "afd-health",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "AzureDiagnostics\n| where Category == 'FrontDoorAccessLog'\n| extend Origin = tostring(split(originName_s, '.')[0])\n| extend Origin = iff(isempty(Origin), '(no origin / edge response)', Origin)\n| summarize Requests = count() by bin(TimeGenerated, {TimeRange:grain}), Origin\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "Front Door requests by origin (which App Gateway serves internet traffic)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "barchart",
+              "noDataMessage": "No Front Door access logs in the selected time range.",
+              "chartSettings": {
+                "showLegend": true,
+                "group": "Origin",
+                "xAxis": "TimeGenerated",
+                "yAxis": [
+                  "Requests"
+                ]
+              }
+            },
+            "name": "afd-origin",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "AGWAccessLogs\n| extend Gateway = tostring(split(_ResourceId, '/')[-1])\n| summarize Requests = count(), Errors5xx = countif(HttpStatus >= 500) by bin(TimeGenerated, {TimeRange:grain}), Gateway\n| project TimeGenerated, Series = strcat(Gateway, ' 5xx'), Value = Errors5xx\n| union (AGWAccessLogs | extend Gateway = tostring(split(_ResourceId, '/')[-1]) | summarize Value = count() by bin(TimeGenerated, {TimeRange:grain}), Gateway | project TimeGenerated, Series = strcat(Gateway, ' requests'), Value)\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "App Gateway requests and 5xx per gateway",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "timechart",
+              "noDataMessage": "No App Gateway access logs in the selected time range.",
+              "chartSettings": {
+                "showLegend": true
+              }
+            },
+            "name": "agw",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "AppAvailabilityResults\n| summarize Availability = round(100.0 * countif(Success == true) / count(), 1) by bin(TimeGenerated, {TimeRange:grain}), Location\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "Internet availability test (App Insights, 4 US locations)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "timechart",
+              "noDataMessage": "No availability test results in the selected time range.",
+              "chartSettings": {
+                "showLegend": true,
+                "ySettings": {
+                  "min": 0,
+                  "max": 100
+                }
+              }
+            },
+            "name": "availability",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ContainerAppSystemLogs_CL\n| where Type_s == 'Warning' or Reason_s in ('AssigningReplica', 'ReplicaScaledUp', 'ReplicaScaledDown', 'ContainerTerminated', 'RevisionReady', 'RevisionUpdate')\n| extend Region = case(EnvironmentName_s == '${aca_env_primary}', '${primary_region_name}', EnvironmentName_s == '${aca_env_dr}', '${dr_region_name}', EnvironmentName_s)\n| project TimeGenerated, Region, App = ContainerAppName_s, Revision = RevisionName_s, Reason = Reason_s, Type = Type_s, Message = Log_s\n| order by TimeGenerated desc\n| take 200",
+              "size": 0,
+              "title": "Container Apps system events (replica scheduling, readiness, scaling)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No Container Apps system events in the selected time range.",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Type",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Warning",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Normal",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "Region",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "${primary_region_name}",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "${dr_region_name}",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "aca-events"
+          }
+        ]
+      },
+      "name": "grp-regional"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "5. Alerts, chaos and control-plane changes",
+        "expandable": true,
+        "expanded": true,
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "Who did what, when. **Alerts** come from Azure Resource Graph (`alertsmanagementresources`, 30-day retention).\n**Activity log** is read live from Azure Resource Manager for the resource group chosen in *Activity log scope*:\nlook for `Microsoft.Network/privateDnsZones/A/write` (the failover/failback DNS change on `${api_hostname}`),\n`Microsoft.Cdn/profiles/originGroups/origins/write` (Front Door origin enabled/disabled),\n`Microsoft.App/containerApps/write` (DR app scaled up) and `Microsoft.Chaos/experiments/start/action`."
+            },
+            "name": "changes-help"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "alertsmanagementresources\n| where type =~ 'microsoft.alertsmanagement/alerts'\n| extend e = properties.essentials\n| extend Rule = tostring(split(tostring(e.alertRule), '/')[-1]), Severity = tostring(e.severity), Condition = tostring(e.monitorCondition), State = tostring(e.alertState), Fired = todatetime(e.startDateTime), Resolved = todatetime(e.monitorConditionResolvedDateTime), Target = tostring(split(tostring(e.targetResource), '/')[-1])\n| where Rule startswith '${alert_prefix}'\n| where Fired {TimeRange}\n| extend DurationMin = round(datetime_diff('second', coalesce(Resolved, now()), Fired) / 60.0, 1)\n| project Fired, Resolved, DurationMin, Rule, Severity, Condition, State, Target\n| order by Fired desc",
+              "size": 0,
+              "title": "dr-lab-* alerts (Azure Resource Graph, last 30 days, filtered to the time range)",
+              "queryType": 1,
+              "resourceType": "microsoft.resources/tenants",
+              "crossComponentResources": [
+                "/subscriptions/${subscription_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No matching records.",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Condition",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Fired",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Resolved",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "Severity",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Sev0",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Sev1",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Sev2",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Sev3",
+                          "representation": "yellow",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "alerts"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "chaosresources\n| where type =~ 'microsoft.chaos/experiments/executions'\n| where id contains '/experiments/${chaos_experiment}/'\n| extend Started = todatetime(properties.startedAt), Stopped = todatetime(properties.stoppedAt), Status = tostring(properties.status)\n| where Started {TimeRange} or isnull(Stopped)\n| extend DurationMin = round(datetime_diff('second', coalesce(Stopped, now()), Started) / 60.0, 1)\n| project Started, Stopped, DurationMin, Status, Execution = tostring(split(id, '/')[-1])\n| order by Started desc",
+              "size": 0,
+              "title": "Chaos Studio experiment executions",
+              "queryType": 1,
+              "resourceType": "microsoft.resources/tenants",
+              "crossComponentResources": [
+                "/subscriptions/${subscription_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No matching records.",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Status",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Running",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Success",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Failed",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Cancelled",
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "chaos",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "resourcechanges\n| extend Time = todatetime(properties.changeAttributes.timestamp), Rid = tolower(tostring(properties.targetResourceId)), ChangeType = tostring(properties.changeType)\n| where Time {TimeRange}\n| where Rid has '/resourcegroups/${rg_global}/' or Rid has '/resourcegroups/${rg_primary}/' or Rid has '/resourcegroups/${rg_dr}/'\n| where Rid has_any ('privatednszones', 'microsoft.cdn/profiles', 'microsoft.app/containerapps', 'microsoft.chaos', 'microsoft.network/applicationgateways', 'microsoft.apimanagement')\n| extend Changed = strcat_array(bag_keys(properties.changes), ', ')\n| project Time, ChangeType, Resource = tostring(split(Rid, '/providers/')[1]), Changed\n| order by Time desc",
+              "size": 0,
+              "title": "Resource changes: Front Door, App Gateways, Container Apps, Chaos (Resource Graph change history)",
+              "queryType": 1,
+              "resourceType": "microsoft.resources/tenants",
+              "crossComponentResources": [
+                "/subscriptions/${subscription_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No matching records."
+            },
+            "name": "resource-changes",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "name": "activity-log",
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "{\"version\": \"ARMEndpoint/1.0\", \"data\": null, \"headers\": [], \"method\": \"GET\", \"path\": \"/subscriptions/${subscription_id}/providers/Microsoft.Insights/eventtypes/management/values\", \"urlParams\": [{\"key\": \"api-version\", \"value\": \"2015-04-01\"}, {\"key\": \"$filter\", \"value\": \"eventTimestamp ge '{TimeRange:startISO}' and eventTimestamp le '{TimeRange:endISO}' and resourceGroupName eq '{ActivityScope}'\"}], \"batchDisabled\": false, \"transformers\": [{\"type\": \"jsonpath\", \"settings\": {\"tablePath\": \"$.value\", \"columns\": [{\"path\": \"$.eventTimestamp\", \"columnid\": \"Time\", \"columnType\": \"datetime\"}, {\"path\": \"$.operationName.value\", \"columnid\": \"Operation\"}, {\"path\": \"$.status.value\", \"columnid\": \"Status\"}, {\"path\": \"$.caller\", \"columnid\": \"Caller\"}, {\"path\": \"$.resourceId\", \"columnid\": \"Resource\"}]}}]}",
+              "size": 0,
+              "title": "Azure activity log: {ActivityScope} (DNS record writes, Front Door origin changes, Chaos starts …)",
+              "noDataMessage": "No activity log events for this resource group in the selected time range.",
+              "queryType": 12,
+              "visualization": "table",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Status",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Succeeded",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Failed",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Started",
+                          "representation": "blue",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Accepted",
+                          "representation": "blue",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "Resource",
+                    "formatter": 13,
+                    "formatOptions": {
+                      "linkTarget": "Resource",
+                      "showIcon": true
+                    }
+                  }
+                ],
+                "filter": true,
+                "sortBy": [
+                  {
+                    "itemKey": "Time",
+                    "sortOrder": 2
+                  }
+                ]
+              },
+              "sortBy": [
+                {
+                  "itemKey": "Time",
+                  "sortOrder": 2
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "name": "grp-changes"
+    },
+    {
+      "type": 1,
+      "content": {
+        "json": "---\nGenerated by Terraform (`infra/terraform/workbook.tf`, content `infra/terraform/files/workbook.json`). Edits made in the\nportal are overwritten by the next `terraform apply`: change the JSON template instead."
+      },
+      "name": "footer"
+    }
+  ],
+  "fallbackResourceIds": [
+    "${workspace_id}"
+  ],
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}

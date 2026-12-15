@@ -364,6 +364,14 @@ gateways saw:
 
 All settings also send `AllMetrics`. First rows take 5–15 minutes after deployment.
 
+### Workbook
+
+`infra/terraform/workbook.tf` deploys the Azure Monitor workbook **DR Lab — Regional Failover** into `rg-drlab-global`
+(content in `infra/terraform/files/workbook.json`, output `workbook_url`). It combines `ApiProbe_CL`, the diagnostic
+tables above, Resource Graph (`dr-lab-*` alerts, Chaos executions, resource changes) and the activity log (private
+DNS record writes, Front Door origin updates) into one view: who serves traffic now, serving region over time, a
+failover timeline with the RTO per incident, and per-region component health. See [WORKBOOK.md](WORKBOOK.md).
+
 The DR agent's Azure Monitor incident platform picks up every fired `dr-lab-*` Sev1/Sev2 alert through the response
 plan `dr-lab-regional` (title contains `dr-lab-`), handled by `regional-failover`.
 

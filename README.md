@@ -11,6 +11,8 @@ company Contoso has two kinds of API consumers:
 
 Everything is deployed with Terraform and PowerShell 7. It ships five failure scenarios (Chaos Studio, simulated
 Service Health, an ITSM major-incident webhook, DR drift, full region loss) and two pre-configured SRE agents.
+An **Azure Monitor workbook** ([docs/WORKBOOK.md](docs/WORKBOOK.md)) shows in the portal who is serving traffic, the
+failover timeline with the measured RTO, regional component health, alerts and control-plane changes.
 
 > Generic sample. Contoso is fictional. This is not a production reference architecture: see
 > [Lab shortcuts vs production](docs/SECURITY.md#lab-shortcuts-vs-production).
@@ -266,7 +268,7 @@ Deploy the Azure SRE Agent APIM regional failover lab from this repository.
 
 | Resource group | Region | Contents |
 |---|---|---|
-| `rg-drlab-global` | Central US | Private DNS zone `contoso.internal`, Front Door Standard, Log Analytics + DCE/DCR, Application Insights, alerts, Key Vault (internal CA + APIM cert) |
+| `rg-drlab-global` | Central US | Private DNS zone `contoso.internal`, Front Door Standard, Log Analytics + DCE/DCR, Application Insights, alerts, Azure Monitor workbook *DR Lab — Regional Failover*, Key Vault (internal CA + APIM cert) |
 | `rg-drlab-primary-eus2` | East US 2 | VNet 10.10.0.0/16, APIM Developer (internal), Container Apps env + `orders-api`, App Gateway Standard_v2, DNS resolver, NSGs, Chaos Studio experiment, **SRE Agent `sre-ops-eus2`** |
 | `rg-drlab-dr-cus` | Central US | VNet 10.20.0.0/16, APIM Developer (internal), Container Apps env + `orders-api` (min 0), App Gateway, DNS resolver, **SRE Agent `sre-dr-cus`** |
 | `rg-drlab-onprem` | West US 3 | VNet 10.0.0.0/16 (peered to both regions), probe VM B2s |
@@ -282,7 +284,7 @@ All values the scripts need come from `terraform output` (`infra/terraform/outpu
 | Networking | 3 VNets, 4 peerings, 2 resolvers | Regional VNets peered only to on-prem (hub-and-spoke stand-in), no region↔region peering; one DNS resolver inbound endpoint per region |
 | API layer | 2 APIM, 2 ACA environments, 2 Container Apps | Identical APIs in both regions; DR backend is pilot light (min 0 replicas) |
 | Internet ingress | 1 Front Door profile, 2 App Gateways, 2 public IPs | Omitted with `-SkipInternet` |
-| Observability | 1 Log Analytics, 1 App Insights, 1 DCE, 1 DCR, 6 alert rules, 1 availability test | Diagnostic settings on APIM, App Gateways and Front Door |
+| Observability | 1 Log Analytics, 1 App Insights, 1 DCE, 1 DCR, 6 alert rules, 1 availability test, 1 workbook | Diagnostic settings on APIM, App Gateways and Front Door; workbook in [docs/WORKBOOK.md](docs/WORKBOOK.md) |
 | Security | 1 Key Vault, 2 Entra apps, 3 user-assigned identities | Internal CA + `api.contoso.internal` certificate |
 | Compute | 1 VM (Standard_B2s) | On-prem probe and test client, no public IP |
 | Fault injection | 1 Chaos Studio experiment | Omitted with `-SkipChaos` |
@@ -372,6 +374,8 @@ A 45-minute script with talk tracks is in [docs/SRE-DEMO-RUNBOOK.md](docs/SRE-DE
 1. `./scripts/validate.ps1`, then keep a traffic loop running in a second terminal:
    `./scripts/watch-lab.ps1   # live: region serving traffic + DNS / Front Door / DR replicas (add -Probes for the internal path)`
    (`-Count` is limited to 1–100; the internal calls run as one batch on the VM through `az vm run-command`).
+   For the audience, open the workbook (`terraform -chdir=infra/terraform output -raw workbook_url`, also printed by
+   `deploy.ps1`) with **Auto refresh** set to 1 minute: see [docs/WORKBOOK.md](docs/WORKBOOK.md).
 2. **S04** to show proactive readiness, then reset it.
 3. **S02** to show the agent *not* failing over on a single signal.
 4. **S01** for the main event: approve the runbook and watch the internal path move to Central US.
@@ -463,6 +467,7 @@ delay), DNS still resolving the old IP, agents not receiving alerts, HTTP trigge
 .
 ├── apps/orders-api/            Node.js sample API (Dockerfile, OpenAPI, /healthz)
 ├── infra/terraform/            All infrastructure (APIM, ACA, AGW, AFD, DNS, monitoring, chaos, SRE agents)
+│   └── files/workbook.json     Azure Monitor workbook template (deployed by workbook.tf)
 ├── scripts/
 │   ├── deploy.ps1              Deploy + configure
 │   ├── configure-sre-agent.ps1 Upload sre-agent/ config to both agents
@@ -487,6 +492,7 @@ delay), DNS still resolving the old IP, agents not receiving alerts, HTTP trigge
 | [DEPLOYMENT.md](docs/DEPLOYMENT.md) | Prerequisites, options, timing, regions, CI/CD, cleanup |
 | [AZURE-SRE-AGENT-SETUP.md](docs/AZURE-SRE-AGENT-SETUP.md) | Two agents, roles, A2A, VNet integration, HTTP trigger, remediation opt-in |
 | [SRE-DEMO-RUNBOOK.md](docs/SRE-DEMO-RUNBOOK.md) | 45-minute demo script with talk tracks |
+| [WORKBOOK.md](docs/WORKBOOK.md) | Azure Monitor workbook: who serves traffic, failover timeline and RTO, every query explained |
 | [scenarios/](docs/scenarios/README.md) | Per-scenario walkthroughs |
 | [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Known problems and fixes |
 | [SECURITY.md](docs/SECURITY.md) | Threat model, identities, lab shortcuts vs production |
