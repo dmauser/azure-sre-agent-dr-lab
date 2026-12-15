@@ -178,4 +178,10 @@ Compare the primary and DR orders-api configuration and list any drift.
 - Readiness reported as **Not ready** with a single clear blocker.
 - Fix proposed (not executed) with exact command; S04 + S01 combined: failover warning before DNS swap.
 
+## Rehearsal log
+
+| Date (UTC) | Result | Notes |
+|---|---|---|
+| 2026-12-15 00:35 | ✅ Pass | `APP_VERSION=0.9.0-stale` injected. Readiness check returned **NO-GO** with drift as the only blocker (DR 0.9.0-stale vs primary 1.0.0). TLS expiry passed (2027-12-14) and backend health passed with the new diagnostics role. Started on demand with `./scripts/ask-agent.ps1 -Message '/agent dr-readiness …'`. |
+
 [← 03](03-major-incident-p1.md) · [Index](README.md) · [05 →](05-full-region-failure.md)

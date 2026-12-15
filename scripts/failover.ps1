@@ -32,7 +32,7 @@
 param(
     [switch]$PromoteApim,
     [switch]$ForceFrontDoor,
-    # Continue even if a pre-check / smoke test fails (break-glass).
+    # Continue even if a pre-check / smoke test fails (break-glass). Also skips confirmation prompts.
     [switch]$Force,
     [int]$ReplicaTimeoutSeconds = 300,
     [int]$DnsTimeoutSeconds = 150
@@ -40,6 +40,9 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# ConfirmImpact=High prompts on every step; without an interactive host (automation, pwsh -File from a job)
+# the prompt throws a NullReferenceException. -Force is break-glass, so it implies -Confirm:$false.
+if ($Force -and -not $PSBoundParameters.ContainsKey('Confirm')) { $ConfirmPreference = 'None' }
 . "$PSScriptRoot\lib\common.ps1"
 . "$PSScriptRoot\lib\runbook.ps1"
 $o = Get-TfOutputs

@@ -230,6 +230,7 @@ Azure APIs, Log Analytics and the VM run-command smoke test instead.
 | DR answers 503 right after failover | DR Container App scaling from 0 — runbook sets min replicas 1 first; wait 60 s |
 | DR answers an old `x-app-version` | S04 drift not reset — `./scenarios/s04-dr-config-drift/reset.ps1` |
 | `failback.ps1` refuses | Primary not healthy yet; use `-Force` only when you know it is |
+| `failover.ps1` / `failback.ps1` fail with `Exception calling "ShouldProcess" … Object reference not set` | No interactive host for the High-impact confirmation prompt (scheduled job, CI, controller). Pass `-Confirm:$false` or `-Force`, which also skips confirmation |
 | Re-running `deploy.ps1` after failover | Safe: Terraform ignores the `api` record value and APIM SKU |
 | APIM promotion stuck "Updating" | Developer → Premium takes 30–45 min; do not start a second operation |
 

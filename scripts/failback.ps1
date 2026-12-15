@@ -21,13 +21,15 @@
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
     [switch]$DemoteApim,
-    # Continue even if the primary health check fails.
+    # Continue even if the primary health check fails. Also skips confirmation prompts.
     [switch]$Force,
     [int]$DnsTimeoutSeconds = 150
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# See failover.ps1: -Force implies -Confirm:$false so the runbook works without an interactive host.
+if ($Force -and -not $PSBoundParameters.ContainsKey('Confirm')) { $ConfirmPreference = 'None' }
 . "$PSScriptRoot\lib\common.ps1"
 . "$PSScriptRoot\lib\runbook.ps1"
 $o = Get-TfOutputs

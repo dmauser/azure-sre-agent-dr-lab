@@ -250,4 +250,10 @@ What has to be true before we fail back to East US 2?
 - Both paths served from Central US; `agw-eus2` disabled; no DNS record deleted.
 - Failback criteria (primary healthy 15 min) stated; failback executed only on request.
 
+## Rehearsal log
+
+| Date (UTC) | Result | Notes |
+|---|---|---|
+| 2026-12-15 01:23 | ✅ Pass | Injected at 01:23. Three alerts fired and were acknowledged by `sre-dr-cus` (service health at 01:24, internal unreachable at 01:26, internet origin degraded at 01:29) in a single thread. The agent started the runbook at step 1 (DR min replicas 1), which waited for approval. With no approver present, the IC ran the break-glass `failover.ps1 -Force -ForceFrontDoor`: **289 s** end to end, with the internal path back on Central US by 01:39. When asked, the agent verified read-only: **GO, stay on DR**. It reported internal 8/8 OK, internet 100% OK, about 16 min of internal impact and 0 internet failures, plus a ready-to-paste INC update with failback criteria. It also corrected the IC's timestamps from the activity log. Reset and `failback.ps1 -Force` then took about 3 min; `validate.ps1` passed 26/26. Bug found and fixed: `failover.ps1` / `failback.ps1` crashed in `ShouldProcess` without an interactive host, so `-Force` now implies `-Confirm:$false`. |
+
 [← 04](04-dr-config-drift.md) · [Index](README.md)
