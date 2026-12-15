@@ -230,6 +230,122 @@ resource "azurerm_monitor_scheduled_query_rules_alert_v2" "probe_telemetry_missi
   depends_on = [azapi_resource.table]
 }
 
+# --- In-region alerts (owned by the ops agent) ------------------------------------
+# app-lab-* (NOT dr-lab-*): application problems inside one region that are fixed
+# in place - roll back a release, restart, remove a bad policy - never by failing
+# over. Signal: the regional APIM's own gateway logs (real consumer traffic), so
+# the alert names the region that is degraded. The ops agent's response plan
+# (sre-agent/incident-filters.json) picks them up; the DR agent ignores them.
+locals {
+  app_alert_prefix = "app-lab-"
+  inregion_alerts = {
+    "orders-5xx" = {
+      severity    = 2
+      description = "More than 5% of Orders API calls through this region's API Management return HTTP 5xx while the region itself is healthy (regional health probes green). Typical cause: a bad release of orders-api. Fix in place (roll back the revision); this is not a failover trigger."
+      condition   = "| summarize Total = count(), Errors = countif(ResponseCode >= 500)\n| where Total >= 20 and Errors >= 10 and todouble(Errors) / Total >= 0.05"
+    }
+    "orders-latency" = {
+      severity    = 3
+      description = "p95 latency of Orders API calls through this region's API Management is above 1 second. Typical causes: a slow release, a slow dependency or saturation. Fix in place (roll back, restart, scale); this is not a failover trigger."
+      condition   = "| summarize Total = count(), P95 = percentile(TotalTime, 95)\n| where Total >= 20 and P95 > 1000"
+    }
+    "orders-throttled" = {
+      severity    = 3
+      description = "This region's API Management is rejecting Orders API calls with HTTP 429 (rate limit). Typical cause: a policy change with a too-low limit. Fix in place (correct or remove the policy); this is not a failover trigger."
+      condition   = "| summarize Throttled = countif(ResponseCode == 429)\n| where Throttled >= 10"
+    }
+  }
+  inregion_alert_rules = merge([
+    for rk, r in local.regions : {
+      for ak, a in local.inregion_alerts : "${ak}-${rk}" => merge(a, { region = rk, name = "${local.app_alert_prefix}${ak}-${r.short}" })
+    }
+  ]...)
+}
+
+resource "azurerm_monitor_scheduled_query_rules_alert_v2" "inregion" {
+  for_each                = local.inregion_alert_rules
+  name                    = each.value.name
+  display_name            = each.value.name
+  description             = "[${local.regions[each.value.region].location}] ${each.value.description}"
+  location                = azurerm_resource_group.global.location
+  resource_group_name     = azurerm_resource_group.global.name
+  scopes                  = [azurerm_log_analytics_workspace.lab.id]
+  severity                = each.value.severity
+  evaluation_frequency    = "PT5M"
+  window_duration         = "PT10M"
+  auto_mitigation_enabled = true
+  tags                    = merge(local.common_tags, { owner = "sre-ops", regionRole = local.regions[each.value.region].role })
+
+  criteria {
+    query                   = <<-KQL
+      ApiManagementGatewayLogs
+      | where _ResourceId =~ "${azurerm_api_management.region[each.value.region].id}"
+      | where ApiId == "orders-api"
+      ${each.value.condition}
+    KQL
+    time_aggregation_method = "Count"
+    operator                = "GreaterThan"
+    threshold               = 0
+    failing_periods {
+      minimum_failing_periods_to_trigger_alert = 1
+      number_of_evaluation_periods             = 1
+    }
+  }
+
+  depends_on = [azurerm_monitor_diagnostic_setting.apim]
+}
+
+# In-region resilience (S09), also owned by the ops agent: platform metrics of the
+# orders-api Container App itself. Silent at baseline (RestartCount 0, Replicas = min).
+# - orders-restarts-<region>: a replica restarted 3+ times (crash loop, OOM) - both regions.
+# - orders-replicas-<region>: fewer running replicas than the configured floor - only
+#   regions with min_replicas >= 1 (the DR copy is pilot light at 0 by design).
+locals {
+  inregion_aca_alerts = merge(
+    {
+      for rk, r in local.regions : "restarts-${rk}" => {
+        region      = rk
+        name        = "${local.app_alert_prefix}orders-restarts-${r.short}"
+        metric      = "RestartCount"
+        operator    = "GreaterThan"
+        threshold   = 2
+        description = "An orders-api replica in this region restarted 3 or more times (crash loop, out-of-memory or a failing start-up). Fewer healthy replicas means less headroom and, with a single replica, short outages. Fix in place (roll back the revision, raise memory, scale out); this is not a failover trigger."
+      }
+    },
+    {
+      for rk, r in local.regions : "replicas-${rk}" => {
+        region      = rk
+        name        = "${local.app_alert_prefix}orders-replicas-${r.short}"
+        metric      = "Replicas"
+        operator    = "LessThan"
+        threshold   = r.min_replicas
+        description = "orders-api in this region has run fewer than ${r.min_replicas} replica(s) for 15 minutes (configured floor). The region serves traffic with no warm capacity, or not at all. Fix in place (check the revision, restore minReplicas, restart); fail over only if the region itself is down."
+      } if r.min_replicas > 0
+    }
+  )
+}
+
+resource "azurerm_monitor_metric_alert" "inregion_aca" {
+  for_each            = local.inregion_aca_alerts
+  name                = each.value.name
+  resource_group_name = azurerm_resource_group.global.name
+  scopes              = [azurerm_container_app.orders[each.value.region].id]
+  description         = "[${local.regions[each.value.region].location}] ${each.value.description}"
+  severity            = 3
+  frequency           = "PT5M"
+  window_size         = "PT15M"
+  auto_mitigate       = true
+  tags                = merge(local.common_tags, { owner = "sre-ops", regionRole = local.regions[each.value.region].role })
+
+  criteria {
+    metric_namespace = "Microsoft.App/containerApps"
+    metric_name      = each.value.metric
+    aggregation      = "Maximum"
+    operator         = each.value.operator
+    threshold        = each.value.threshold
+  }
+}
+
 # The real thing: Azure Service Health incidents for the lab's regions.
 # No `services` filter: Service Health matches exact service display names and
 # a wrong name silently never matches; the SRE agent filters by service instead.

@@ -20,7 +20,7 @@
       subagents       app-incident-investigator
       skills          api-probe-analysis
       knowledge       architecture-overview.md
-      incident plans  none (no Azure Monitor platform; production incidents come from ServiceNow) - default plan deleted
+      incident plan   app-lab-inregion (alerts titled app-lab-*, Sev2/Sev3 -> app-incident-investigator); default plan deleted
 
   {{output_name}} placeholders in the markdown are replaced with Terraform output values.
   Everything is idempotent: re-running updates the objects in place.
@@ -377,7 +377,6 @@ foreach ($key in $agents.Keys) {
             }
         }
     } catch { Write-Warn2 "Could not list/clean response plans: $_" }
-    if ($key -eq 'ops') { Write-Info 'Ops agent: no Azure Monitor response plans in the lab (production: ServiceNow incident platform).' }
 
     foreach ($n in $p.triggers) {
         Write-Step "[$($ag.name)] HTTP trigger $n"

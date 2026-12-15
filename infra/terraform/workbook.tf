@@ -3,7 +3,9 @@
 # the lab. Who is serving traffic now (internal and internet path), serving region
 # over time, failover timeline with RTO per incident, APIM / Front Door / App
 # Gateway / Container Apps per region, dr-lab-* alerts, Chaos executions and the
-# activity log (DNS record writes, Front Door origin changes).
+# activity log (DNS record writes, Front Door origin changes), plus the in-region
+# health of the Orders API (S06-S09: 5xx, p95 total vs backend, 429, revisions,
+# replicas/restarts, app-lab-* alerts, zone posture).
 #
 # Content: files/workbook.json (templatefile). Portal edits are overwritten by the
 # next apply; change the template instead. Guide: docs/WORKBOOK.md.
@@ -35,6 +37,14 @@ locals {
     aca_env_dr          = split(".", azurerm_container_app_environment.region["dr"].default_domain)[0]
     alert_prefix        = local.alert_prefix
     repo_url            = local.workbook_repo_url
+    # Section 6 (in-region health, S06-S09)
+    app_alert_prefix  = local.app_alert_prefix
+    primary_short     = local.regions["primary"].short
+    dr_short          = local.regions["dr"].short
+    agw_ranges        = join(", ", [for k in ["primary", "dr"] : "'${local.regions[k].agw_subnet}'"])
+    onprem_cidr       = local.onprem_cidr
+    orders_primary_id = azurerm_container_app.orders["primary"].id
+    orders_dr_id      = azurerm_container_app.orders["dr"].id
   })
 }
 
@@ -44,7 +54,7 @@ resource "azurerm_application_insights_workbook" "dr_lab" {
   resource_group_name = azurerm_resource_group.global.name
   location            = azurerm_resource_group.global.location
   display_name        = "DR Lab — Regional Failover (${var.prefix}-${local.s})"
-  description         = "Who serves traffic (internal/internet), failover timeline and RTO, regional APIM/Front Door/App Gateway health, dr-lab-* alerts and control-plane changes."
+  description         = "Who serves traffic (internal/internet), failover timeline and RTO, regional APIM/Front Door/App Gateway health, dr-lab-* alerts, control-plane changes and in-region Orders API health (app-lab-* alerts, zone posture)."
   category            = "workbook"
   source_id           = lower(azurerm_log_analytics_workspace.lab.id)
   data_json           = local.workbook_json

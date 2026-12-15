@@ -1,14 +1,16 @@
 /**
- * Scenario cards (S01-S05) plus the manual failover / failback fallback.
+ * Scenario cards: regional failover drills (S01-S05, DR agent), in-region incidents
+ * (S06-S09, ops agent, no failover) and the manual failover / failback fallback.
  *
  * Each action goes through a confirm dialog and runs server-side under a single
  * mutex; progress shows up in the action log and on the timeline.
  */
 import { useState } from 'react';
 import { api, type ManualKind, type ScenarioVerb } from '../api';
-import type { ScenarioInfo } from '../types';
+import type { InRegionStatus, ScenarioInfo } from '../types';
 import { cx } from '../util';
 import { ConfirmDialog } from './ConfirmDialog';
+import { InRegionMonitor, ScenarioSignals, useInRegionStatus, ZonePosture } from './InRegionMonitor';
 
 const WHAT: Record<string, Partial<Record<ScenarioVerb, string[]>>> = {
   s01: {
@@ -34,7 +36,110 @@ const WHAT: Record<string, Partial<Record<ScenarioVerb, string[]>>> = {
     ],
     reset: ['Restores peering, removes the App Gateway deny rule, cancels Chaos and resolves Service Health.', 'Does NOT fail back.'],
   },
+  s06: {
+    inject: [
+      'Sets APP_VERSION=1.4.0 and FAULT_ERROR_RATE=0.4 on the primary orders-api (one update, new revision) and waits for the rollout.',
+      'Starts consumer load on the on-prem VM (systemd unit lab-load, 30 min) through VM run-command.',
+      '/healthz is unaffected: Front Door and the probes stay green, nothing fails over.',
+    ],
+    verify: ['Shows the env and latest revision, the lab-load status, gateway health (10 min), the app-lab-orders-5xx alert and confirms no dr-lab-* alert / no failover.'],
+    reset: [
+      'Removes every FAULT_* variable and rolls APP_VERSION back in the same update (new revision), then stops lab-load.',
+      'The rollback version is read from Azure, not from controller memory: newest clean revision of the primary app, else the DR app version, else 1.0.0.',
+    ],
+  },
+  s07: {
+    inject: ['Sets FAULT_LATENCY_MS=2000 on the primary orders-api (new revision) and waits for the rollout.', 'Starts consumer load on the on-prem VM (lab-load, 30 min).'],
+    verify: ['Shows the env, the lab-load status, gateway p95 (10 min), the app-lab-orders-latency alert and confirms no dr-lab-* alert / no failover.'],
+    reset: ['Removes every FAULT_* variable (new revision; APP_VERSION untouched) and stops lab-load.'],
+  },
+  s08: {
+    inject: [
+      'PUTs an operation policy on orders-api/getOrder in the primary APIM: rate-limit-by-key 5 calls / 60 s per client IP.',
+      'If an operation policy already exists it is replaced (the lab baseline has none) - the action log warns when that happens.',
+      'Starts consumer load on the on-prem VM (lab-load, 30 min).',
+    ],
+    verify: ['Checks the rate-limit policy, the lab-load status, gateway 429 count (10 min), the app-lab-orders-throttled alert and confirms no dr-lab-* alert / no failover.'],
+    reset: ['Deletes any getOrder operation policy (baseline = none, so nothing is saved or restored), re-reads to confirm it is gone and stops lab-load.'],
+  },
+  s09: {
+    inject: ['Changes nothing. Writes the review prompt to the action log - paste it into sre-ops-eus2.'],
+    verify: ['Read-only: zone table for App Gateway, its public IP, the Container Apps environment, APIM (SKU + zones) and the probe VM in both regions.'],
+    reset: ['Nothing to reset.'],
+  },
 };
+
+function ScenarioCard({
+  s,
+  busy,
+  ask,
+  monitor,
+}: {
+  s: ScenarioInfo;
+  busy: boolean;
+  ask: (s: ScenarioInfo, verb: ScenarioVerb) => void;
+  monitor?: InRegionStatus;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    if (!s.prompt) return;
+    void navigator.clipboard?.writeText(s.prompt).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    });
+  };
+  return (
+    <article className={cx('scenario', `sev-${s.severity}`, s.group === 'in-region' && 'in-region')}>
+      <header>
+        <span className="scenario-id">{s.id.toUpperCase()}</span>
+        <span className={cx('sev', `sev-${s.severity}`)}>{s.severity}</span>
+      </header>
+      <h3>{s.title.replace(/^S0\d · /, '')}</h3>
+      <p className="scenario-summary">{s.summary}</p>
+      <p className="muted small">{s.story}</p>
+      {s.group === 'in-region' ? (
+        <dl className="scenario-facts small">
+          <dt>Owner</dt>
+          <dd className="mono">{s.owner}</dd>
+          {s.alert ? (
+            <>
+              <dt>Alert</dt>
+              <dd className="mono">{s.alert}</dd>
+            </>
+          ) : null}
+          <dt>Agent</dt>
+          <dd>{s.agentAction}</dd>
+          <dt>DR agent</dt>
+          <dd>{s.drStance}</dd>
+        </dl>
+      ) : null}
+      {s.group === 'in-region' ? <ScenarioSignals id={s.id} status={monitor} /> : null}
+      {s.id === 's09' ? <ZonePosture /> : null}
+      <p className="expected small">
+        <strong>Expect:</strong> {s.expected}
+      </p>
+      {s.prompt ? (
+        <div className="scenario-prompt small">
+          <p>{s.prompt}</p>
+          <button className="btn ghost" onClick={copy}>
+            {copied ? 'Copied' : 'Copy prompt'}
+          </button>
+        </div>
+      ) : null}
+      <div className="scenario-actions">
+        <button className={cx('btn', !s.noFault && 'danger')} disabled={busy} onClick={() => ask(s, 'inject')}>
+          {s.noFault ? 'Show prompt' : 'Inject'}
+        </button>
+        <button className="btn" disabled={busy} onClick={() => ask(s, 'verify')}>
+          Verify
+        </button>
+        <button className="btn ghost" disabled={busy} onClick={() => ask(s, 'reset')}>
+          Reset
+        </button>
+      </div>
+    </article>
+  );
+}
 
 interface Pending {
   title: string;
@@ -56,6 +161,8 @@ export function Scenarios({
 }) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [running, setRunning] = useState(false);
+  const inRegionIds = scenarios.some((s) => s.group === 'in-region');
+  const mon = useInRegionStatus(inRegionIds);
 
   const confirm = async () => {
     if (!pending) return;
@@ -63,6 +170,7 @@ export function Scenarios({
     try {
       await pending.run();
       onStarted(`${pending.label} started - follow it in the action log`);
+      if (inRegionIds) window.setTimeout(mon.refresh, 15_000);
     } catch (err) {
       onStarted((err as Error).message, true);
     } finally {
@@ -73,11 +181,11 @@ export function Scenarios({
 
   const ask = (s: ScenarioInfo, verb: ScenarioVerb) =>
     setPending({
-      title: `${verb === 'inject' ? 'Inject' : verb === 'verify' ? 'Verify' : 'Reset'} ${s.title}?`,
+      title: `${verb === 'inject' ? (s.noFault ? 'Show the prompt for' : 'Inject') : verb === 'verify' ? 'Verify' : 'Reset'} ${s.title}?`,
       body: verb === 'inject' ? s.summary : verb === 'verify' ? `Checks the expected outcome: ${s.expected}` : 'Removes what this scenario injected.',
       details: WHAT[s.id]?.[verb],
       label: `${s.id.toUpperCase()} ${verb}`,
-      destructive: verb === 'inject',
+      destructive: verb === 'inject' && !s.noFault,
       run: () => api.scenario(s.id, verb),
     });
 
@@ -95,33 +203,17 @@ export function Scenarios({
       run: () => api.manual(kind),
     });
 
+  const failover = scenarios.filter((s) => s.group !== 'in-region');
+  const inRegion = scenarios.filter((s) => s.group === 'in-region');
+
   return (
     <>
+      <h3 className="scenario-group">
+        Regional failover drills <span className="muted small">DR agent sre-dr-cus · East US 2 → Central US</span>
+      </h3>
       <div className="scenarios">
-        {scenarios.map((s) => (
-          <article key={s.id} className={cx('scenario', `sev-${s.severity}`)}>
-            <header>
-              <span className="scenario-id">{s.id.toUpperCase()}</span>
-              <span className={cx('sev', `sev-${s.severity}`)}>{s.severity}</span>
-            </header>
-            <h3>{s.title.replace(/^S0\d · /, '')}</h3>
-            <p className="scenario-summary">{s.summary}</p>
-            <p className="muted small">{s.story}</p>
-            <p className="expected small">
-              <strong>Expect:</strong> {s.expected}
-            </p>
-            <div className="scenario-actions">
-              <button className="btn danger" disabled={busy} onClick={() => ask(s, 'inject')}>
-                Inject
-              </button>
-              <button className="btn" disabled={busy} onClick={() => ask(s, 'verify')}>
-                Verify
-              </button>
-              <button className="btn ghost" disabled={busy} onClick={() => ask(s, 'reset')}>
-                Reset
-              </button>
-            </div>
-          </article>
+        {failover.map((s) => (
+          <ScenarioCard key={s.id} s={s} busy={busy} ask={ask} />
         ))}
         <article className="scenario manual">
           <header>
@@ -143,6 +235,20 @@ export function Scenarios({
           </div>
         </article>
       </div>
+      {inRegion.length ? (
+        <>
+          <h3 className="scenario-group">
+            In-region incidents — ops agent, no failover{' '}
+            <span className="muted small">sre-ops-eus2 fixes East US 2 in place · sre-dr-cus stays out</span>
+          </h3>
+          <InRegionMonitor status={mon.status} error={mon.error} refresh={mon.refresh} />
+          <div className="scenarios">
+            {inRegion.map((s) => (
+              <ScenarioCard key={s.id} s={s} busy={busy} ask={ask} monitor={mon.status} />
+            ))}
+          </div>
+        </>
+      ) : null}
       <ConfirmDialog
         open={Boolean(pending)}
         title={pending?.title ?? ''}

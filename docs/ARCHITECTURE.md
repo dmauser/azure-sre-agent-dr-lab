@@ -12,6 +12,7 @@ how traffic, telemetry and the two Azure SRE Agents behave when the primary regi
 - [Request flows](#request-flows)
 - [Failover and failback](#failover-and-failback)
 - [Azure SRE Agent placement and A2A](#azure-sre-agent-placement-and-a2a)
+- [In-region vs regional incidents](#in-region-vs-regional-incidents)
 - [Telemetry design](#telemetry-design)
 - [Fault injection paths](#fault-injection-paths)
 - [Identity and TLS](#identity-and-tls)
@@ -271,8 +272,8 @@ the identical steps for humans (break-glass), with `-WhatIf` support.
 | | `sre-ops-eus2` | `sre-dr-cus` |
 |---|---|---|
 | Region / RG | East US 2 / `rg-drlab-primary-eus2` | Central US / `rg-drlab-dr-cus` |
-| Purpose | Application incidents (5xx, latency, revisions, config) | Regional events, failover/failback, DR readiness |
-| Trigger sources | Chat (production: ServiceNow incident platform); A2A from DR (optional) | Azure Monitor alerts `dr-lab-*` (Sev1/Sev2), HTTP trigger `major-incident-p1`, scheduled task `dr-readiness-daily`, A2A handler `dr-status` |
+| Purpose | Application incidents inside one region (5xx, latency, throttling, revisions, config), fixed in place | Regional events, failover/failback, DR readiness |
+| Trigger sources | Azure Monitor alerts `app-lab-*` (Sev2/Sev3) → response plan `app-lab-inregion`; chat (production: ServiceNow incident platform); A2A from DR (optional) | Azure Monitor alerts `dr-lab-*` (Sev1/Sev2), HTTP trigger `major-incident-p1`, scheduled task `dr-readiness-daily`, A2A handler `dr-status` |
 | Subagents | `app-incident-investigator` | `regional-failover`, `dr-readiness`, `dr-status` |
 | Mode | Review | Review |
 | Azure access | Reader, Monitoring Reader, Log Analytics Reader on all four RGs (write roles opt-in) | same |
@@ -308,6 +309,57 @@ sequenceDiagram
 A2A rules: the receiving agent decides which subagent handles incoming requests (`dr-status` is read-only), the
 caller gets the `RemoteAgent` tool, requests are one hop only, and incoming A2A work never performs writes. A2A
 connections are created in the portal (see [AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md)).
+
+## In-region vs regional incidents
+
+Two agents only work if they never fight over the same incident. The lab draws one boundary and builds every signal
+around it:
+
+| The primary region is … | Example | Signals | Alerts | Owner | Action |
+|---|---|---|---|---|---|
+| **Unreachable** | S01, S05 | Probes `Status 0`, Front Door origin unhealthy, Service Health | `dr-lab-*` (Sev1/2) | `sre-dr-cus` → `regional-failover` | Fail **over around** the fault (DNS swap, Front Door origin, DR scale-up) |
+| **Up but misbehaving** | S06–S08 | 5xx / p95 latency / 429 per operation in `ApiManagementGatewayLogs`; health probes green | `app-lab-*` (Sev2/3) | `sre-ops-eus2` → `app-incident-investigator` | Fix **in place** (rollback, restart / scale out, remove a drifted policy) |
+| **Healthy, at risk** | S09, S04 | Configuration review; S09 also watches the replica floor and restarts of `orders-api` | — (chat / scheduled task); `app-lab-orders-replicas-*` / `-restarts-*` (Sev3) if the floor is breached | ops (zones) / DR (readiness) | Report; changes only on approval |
+
+Why the boundary holds by construction:
+
+- **Health checks test liveness, not business behaviour.** Front Door, the App Gateway probe, the App Insights
+  availability test and APIM's `/health/deep` only call the backend's `/healthz`, which the app never faults. A bad
+  release, a slow backend or a gateway policy leaves them green — so a misbehaving region keeps its traffic.
+- **The synthetic probe calls `GET /orders`** with a 10 s timeout. S06 and S08 only affect `getOrder`; S07 slows
+  every call but stays under the timeout. `dr-lab-api-unreachable-*` keys on *no response* (`Status 0`), not on
+  latency or application errors.
+- **Different alert families, different response plans.** `dr-lab-*` rules feed `dr-lab-regional` on the DR agent;
+  `app-lab-*` rules feed `app-lab-inregion` on the ops agent. The title filters do not overlap, so one alert never
+  starts two investigations.
+- **A2A settles the grey zone.** The ops investigator asks `dr-status` (read-only) "is East US 2 a regional event?"
+  before proposing a fix. If the answer is **yes** — e.g. latency turned into unreachability (S07 escalation
+  variant) — it stops app troubleshooting and leaves the incident to the DR agent.
+
+```mermaid
+flowchart TB
+  SIG{What is failing?}
+  SIG -->|No response: probes Status 0,<br/>Front Door origin down, Service Health| REG[dr-lab-* alert]
+  SIG -->|Responses are wrong / slow / refused:<br/>5xx, p95, 429 in gateway logs; /healthz green| APP[app-lab-* alert]
+  REG --> DRA[sre-dr-cus · regional-failover<br/>needs ≥ 2 independent signals]
+  APP --> OPS[sre-ops-eus2 · app-incident-investigator]
+  OPS -.A2A dr-status: regional?.-> DRA
+  OPS -->|NO| FIX[Propose one in-place fix<br/>rollback · restart/scale · policy removal]
+  OPS -->|YES| HAND[Stop, hand off to DR]
+  DRA --> FO[Propose failover runbook]
+```
+
+Failing over for an in-region problem is the expensive wrong answer: it spends the DR posture and an hours-long
+failback on something a one-line rollback fixes — and if the same release or configuration is in both regions, it does
+not even help. The reverse is equally wrong: the ops agent never touches DNS, Front Door or the DR region.
+
+**Zone loss** sits on this boundary too. If the primary region's components were zone-redundant, the loss of one
+availability zone would stay invisible or in-region. In the default lab the network edge already is (App Gateway v2
+and its Standard public IP are zone-redundant by platform default when no zones are pinned), but the rest is not
+(Developer APIM, non-zone-redundant Container Apps environment), so a zone loss would surface as unreachability and
+become a regional failover. S09 asks the ops agent to review this; the opt-in Terraform variable `zone_redundant`
+makes the Container Apps environments zone-redundant (it recreates them); APIM zones need Premium. See
+[scenario 09](scenarios/09-zone-resilience-review.md).
 
 ## Telemetry design
 
@@ -346,6 +398,22 @@ Global.
 | `dr-lab-probe-telemetry-missing` | Log search | `ApiProbe_CL` row count < 1 over 10 min (evaluated every 5 min) — the probe itself is down | Sev2 |
 | `dr-lab-real-service-health` | Activity log | Real Service Health *Incident* events for East US 2, Central US and Global, all services (informational) | — |
 | `avail-internet-health` | Availability test (App Insights) | `https://<afd-host>/health/deep` every 300 s from 4 US locations | — |
+| `app-lab-orders-5xx-<eus2\|cus>` | Log search (`ApiManagementGatewayLogs`, one APIM) | `Total >= 20` and `>= 10` responses `>= 500` and error ratio `>= 5 %` | Sev2 |
+| `app-lab-orders-latency-<eus2\|cus>` | Log search (same) | `Total >= 20` and p95 `TotalTime > 1000` ms | Sev3 |
+| `app-lab-orders-throttled-<eus2\|cus>` | Log search (same) | `>= 10` responses with `429` | Sev3 |
+| `app-lab-orders-restarts-<eus2\|cus>` | Metric (`orders-api` Container App) | `RestartCount` (max) `> 2` in 15 min: a replica is crash-looping | Sev3 |
+| `app-lab-orders-replicas-eus2` | Metric (primary `orders-api` Container App) | `Replicas` (max) `< 1` for 15 min: below the configured floor. Primary only — the DR copy is pilot light (min 0) by design | Sev3 |
+
+The six log-search `app-lab-*` rules (three per region, in `rg-drlab-global`, tag `owner = sre-ops`) filter on
+`ApiId == "orders-api"`, evaluate every 5 minutes over a 10-minute window and auto-mitigate. The `Total >= 20` floor
+keeps the 30-second probe alone from tripping them, so the in-region scenarios start a small load generator on the
+probe VM (`lab-load`, ~2 calls/s). Expect them 5–12 minutes after a fault (gateway-log ingestion plus evaluation).
+
+The three metric rules (`azurerm_monitor_metric_alert.inregion_aca`, same resource group and tag) watch the
+`orders-api` Container App itself — the resilience signals behind S09: is the floor of warm replicas actually running,
+and is any replica restarting? Both are silent at baseline (`RestartCount` 0, `Replicas` = `minReplicas`); none of the
+S06–S08 faults restart or remove replicas, so they never double-fire with the gateway-log rules. Same title prefix, so
+the ops agent's `app-lab-inregion` plan picks them up and the DR agent's `dr-lab-regional` plan ignores them.
 
 `dr-lab-probe-telemetry-missing` exists so that a silent probe is never mistaken for a healthy API. The DR agent treats
 it as a monitoring blind spot (check the VM and use the diagnostic logs), never as a failover signal.
@@ -370,10 +438,16 @@ All settings also send `AllMetrics`. First rows take 5–15 minutes after deploy
 (content in `infra/terraform/files/workbook.json`, output `workbook_url`). It combines `ApiProbe_CL`, the diagnostic
 tables above, Resource Graph (`dr-lab-*` alerts, Chaos executions, resource changes) and the activity log (private
 DNS record writes, Front Door origin updates) into one view: who serves traffic now, serving region over time, a
-failover timeline with the RTO per incident, and per-region component health. See [WORKBOOK.md](WORKBOOK.md).
+failover timeline with the RTO per incident, and per-region component health. Section **6. In-region health**
+covers the S06–S09 story: Orders API 5xx rate, p95 total vs backend time and 429s per region and operation, the
+running `orders-api` revision and `APP_VERSION`, replicas and restarts, `app-lab-*` alert history and the live zone
+posture from Resource Graph. See [WORKBOOK.md](WORKBOOK.md).
 
 The DR agent's Azure Monitor incident platform picks up every fired `dr-lab-*` Sev1/Sev2 alert through the response
-plan `dr-lab-regional` (title contains `dr-lab-`), handled by `regional-failover`.
+plan `dr-lab-regional` (title contains `dr-lab-`), handled by `regional-failover`. The ops agent picks up `app-lab-*`
+Sev2/Sev3 alerts through the response plan `app-lab-inregion` (title contains `app-lab-`, Review mode, one automated
+investigation attempt, 1-hour merge window), handled by `app-incident-investigator`. Both plans are defined in
+[`sre-agent/incident-filters.json`](../sre-agent/incident-filters.json).
 
 ## Fault injection paths
 
@@ -384,6 +458,14 @@ plan `dr-lab-regional` (title contains `dr-lab-`), handled by `regional-failover
 | S03 | Major incident P1 | POST to the DR agent's HTTP trigger with an ITSM-style payload | HTTP trigger thread |
 | S04 | DR config drift | `APP_VERSION` of DR differs from primary | Daily readiness task |
 | S05 | Full East US 2 failure | S01 + on-prem↔eus2 peering disabled + `s05-deny-frontdoor` on `nsg-drlab-agw-eus2` + Service Health incident; ops agent narrated as unavailable | All of the above |
+| S06 | Bad release | Primary orders-api: `APP_VERSION=1.4.0`, `FAULT_ERROR_RATE=0.4` (new revision); ~40 % HTTP 500 on `getOrder`; `/healthz` untouched; + `lab-load` | `app-lab-orders-5xx-eus2` |
+| S07 | Latency degradation | Primary orders-api: `FAULT_LATENCY_MS=2000` (±20 % jitter on `/orders*`); + `lab-load` | `app-lab-orders-latency-eus2` |
+| S08 | APIM throttling (drift) | Out-of-band operation policy on primary `getOrder`: `rate-limit-by-key` 5 / 60 s keyed on client IP (not in Terraform); + `lab-load` | `app-lab-orders-throttled-eus2` |
+| S09 | Zone resilience review | None — chat prompt to the ops agent | Agent answer vs `verify.ps1` (`Get-ZonePosture`) |
+
+The in-region fault switches live in the sample app (`apps/orders-api/server.js`): `FAULT_ERROR_RATE` (0–1, `getOrder`
+only) and `FAULT_LATENCY_MS` (all `/orders*`). They default to off and `/healthz` ignores both. `scripts/reset-lab.ps1`
+enforces that no `FAULT_*` variable is left on the primary app and that `lab-load` is stopped.
 
 ## Identity and TLS
 
@@ -414,7 +496,8 @@ plan `dr-lab-regional` (title contains `dr-lab-`), handled by `regional-failover
 ## Deliberately lab-sized
 
 Developer-SKU APIM (no SLA, one unit), Standard Front Door without WAF, HTTP between Front Door and App Gateway,
-self-signed certificate, one probe VM, stateless sample API (RPO 0). Production guidance is in the
+self-signed certificate, one probe VM, stateless sample API (RPO 0), no availability-zone redundancy by default
+(`zone_redundant = false`; see [scenario 09](scenarios/09-zone-resilience-review.md)). Production guidance is in the
 "Lab shortcuts vs production" section of [SECURITY.md](SECURITY.md#lab-shortcuts-vs-production) and in [COST.md](COST.md).
 
 ## Extensibility

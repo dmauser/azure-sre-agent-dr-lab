@@ -56,7 +56,7 @@ Subscription: `{{subscription_id}}`. **Always pass `--subscription {{subscriptio
 
 | Agent | Region | Role |
 |---|---|---|
-| `{{sre_ops_agent_name}}` | East US 2 | Application/workload agent: 5xx, latency, revisions, app config. In production it receives ServiceNow incidents. |
+| `{{sre_ops_agent_name}}` | East US 2 | Application/workload agent: owns `app-lab-*` in-region alerts (5xx after a release, latency, APIM throttling), revisions, app config, zone-resilience reviews. Fixes in place, never fails over. In production it also receives ServiceNow incidents. |
 | `{{sre_dr_agent_name}}` | Central US | DR orchestrator: owns `dr-lab-*` Azure Monitor alerts, the P1 major-incident HTTP trigger, the daily DR readiness task and the failover/failback runbook. Survives the loss of East US 2. |
 
 The agents can consult each other through Agent-to-Agent (A2A, tool `RemoteAgent`). Incoming A2A work is
@@ -80,6 +80,13 @@ regional event, record that as a signal (East US 2 may be down) and continue alo
   `dr-lab-service-health-eastus2` (Sev1), `dr-lab-internet-origin-degraded` (Sev2), `dr-lab-probe-telemetry-missing`
   (Sev2 — no `ApiProbe_CL` rows for 10 min: a monitoring blind spot, never a failover signal on its own),
   `dr-lab-real-service-health`.
+- **In-region** alert rules (also in `{{rg_global}}`, one per region, from `ApiManagementGatewayLogs`):
+  `app-lab-orders-5xx-<eus2|cus>` (Sev2, ≥5% 5xx), `app-lab-orders-latency-<eus2|cus>` (Sev3, p95 > 1 s),
+  `app-lab-orders-throttled-<eus2|cus>` (Sev3, HTTP 429s). They mean *the region is up but the application misbehaves*:
+  owned by `{{sre_ops_agent_name}}` (response plan `app-lab-inregion`), fixed in place (rollback, restart, policy fix),
+  **never a failover trigger**. The DR agent answers questions about them (`is this regional?` → no, unless `dr-lab-*`
+  alerts or probe connection failures say otherwise) and takes no action. The backend fault switches `FAULT_ERROR_RATE`
+  and `FAULT_LATENCY_MS` (env vars on `orders-api`) are lab fault injection, never part of a good release.
 - The on-prem VM has no public IP: run commands on it with `az vm run-command invoke -g {{rg_onprem}} -n {{onprem_vm_name}}
   --command-id RunShellScript --scripts "..." --subscription {{subscription_id}}` (the probe is `api-probe.timer`, script `/opt/lab/probe.sh`).
   Keep `--scripts` to a single simple command — inline curl/token/quoting is rejected by command validation.

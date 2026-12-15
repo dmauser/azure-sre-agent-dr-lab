@@ -6,6 +6,8 @@ import { config } from './config.js';
 import { currentSnapshot, refreshSoon, startCollector } from './collector.js';
 import { log } from './logger.js';
 import { startProbes } from './probes.js';
+import { zonePosture } from './inregion.js';
+import { inRegionStatus } from './monitor.js';
 import { BusyError, NotFoundError, actionHistory, getAction, scenarios, startAction } from './scenarios.js';
 
 const publicDir = process.env.PUBLIC_DIR ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -60,8 +62,42 @@ app.get('/api/snapshot', (_req, res) => {
 
 app.get('/api/scenarios', (_req, res) =>
   res.json(
-    scenarios.map(({ id, title, summary, story, expected, severity }) => ({ id, title, summary, story, expected, severity })),
+    scenarios.map(({ id, title, summary, story, expected, severity, group, owner, alert, agentAction, drStance, prompt, noFault }) => ({
+      id,
+      title,
+      summary,
+      story,
+      expected,
+      severity,
+      group: group ?? 'failover',
+      owner: owner ?? config.sreDrAgentName,
+      alert,
+      agentAction,
+      drStance,
+      prompt,
+      noFault: Boolean(noFault),
+    })),
   ),
+);
+
+// S09: zone posture of both regions (read-only; a dozen ARM reads, so cached for a minute).
+let zonesCache: { at: number; rows: Awaited<ReturnType<typeof zonePosture>> } | undefined;
+app.get(
+  '/api/zones',
+  wrap(async (req, res) => {
+    if (!zonesCache || Date.now() - zonesCache.at > 60_000 || req.query.refresh === '1') zonesCache = { at: Date.now(), rows: await zonePosture() };
+    res.setHeader('cache-control', 'no-store');
+    res.json(zonesCache.rows);
+  }),
+);
+
+// S06-S08 live monitor: app-lab-* alert state, gateway-log health, revision / FAULT_* env, getOrder policy (read-only).
+app.get(
+  '/api/inregion',
+  wrap(async (_req, res) => {
+    res.setHeader('cache-control', 'no-store');
+    res.json(await inRegionStatus());
+  }),
 );
 
 app.get('/api/actions', (_req, res) => res.json(actionHistory()));

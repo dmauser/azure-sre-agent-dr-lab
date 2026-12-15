@@ -1077,6 +1077,45 @@ h3 {
   border-style: dashed;
   border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
 }
+.scenario-group {
+  margin: 16px 0 8px;
+  font-size: 14px;
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.scenario-group:first-child {
+  margin-top: 0;
+}
+.scenario.in-region {
+  border-top: 3px solid var(--accent);
+}
+.scenario-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  margin: 0;
+}
+.scenario-facts dt {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.scenario-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.scenario-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+}
+.scenario-prompt .btn {
+  align-self: flex-start;
+}
 .sev {
   font-size: 10.5px;
   font-weight: 700;
@@ -1295,6 +1334,9 @@ h3 {
   max-height: 220px;
   overflow: auto;
 }
+.action-log li {
+  white-space: pre-wrap;
+}
 .lvl-ok {
   color: var(--ok);
 }
@@ -1431,4 +1473,159 @@ h3 {
   *::after {
     animation: none !important;
   }
+}
+
+/* ------------------------------------------------------- in-region monitor */
+.mon {
+  margin: 0 0 14px;
+  border-top: 3px solid var(--accent);
+}
+.mon-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+}
+.mon-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent);
+  animation: mon-pulse 2s infinite;
+}
+@keyframes mon-pulse {
+  70% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+.mon-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 16px;
+}
+@media (max-width: 980px) {
+  .mon-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.mon-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.mon-region {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  padding: 10px 12px;
+}
+.mon-region-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.mon-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.mon-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--hc, var(--border)) 45%, transparent);
+  background: color-mix(in srgb, var(--hc, transparent) 7%, transparent);
+  min-width: 0;
+}
+.mon-metric-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.mon-metric-value {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.mon-metric-sub {
+  font-size: 11px;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.mon-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.mon-table th,
+.mon-table td {
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+.mon-table th {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.sig-pill {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  white-space: nowrap;
+}
+.scenario-signals {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 8px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+}
+.scenario-signals dt {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.scenario-signals dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.zone-posture {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.zone-posture p {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.zone-posture .btn {
+  align-self: flex-start;
 }

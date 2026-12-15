@@ -169,3 +169,127 @@ function Get-AcaEnvValue([string]$ResourceGroup, [string]$App, [string]$Name) {
 function Get-OnPremVmTarget([hashtable]$Outputs) {
     return @{ ResourceGroup = (Get-RequiredOutput $Outputs 'rg_onprem'); VmName = (Get-RequiredOutput $Outputs 'onprem_vm_name') }
 }
+
+# ------------------------------------------------------------ Load generator ----
+
+# Starts consumer load from the on-prem VM (systemd unit lab-load running scenarios/_common/load.sh)
+# for $Minutes, so the regional APIM gateway logs carry enough calls for the app-lab-* alerts.
+function Start-VmLoad([hashtable]$Outputs, [int]$Minutes = 30, [double]$SleepSeconds = 0.5) {
+    $vm = Get-OnPremVmTarget $Outputs
+    $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'load.sh')))
+    $script = @"
+mkdir -p /opt/lab
+echo '$b64' | base64 -d | tr -d '\r' > /opt/lab/load.sh
+chmod 755 /opt/lab/load.sh
+systemctl stop lab-load 2>/dev/null; systemctl reset-failed lab-load 2>/dev/null
+systemd-run --unit=lab-load --property=RuntimeMaxSec=$($Minutes * 60) --setenv=LOAD_SLEEP=$SleepSeconds /opt/lab/load.sh
+sleep 3; systemctl is-active lab-load
+"@
+    $out = Invoke-VmRunCommand -ResourceGroup $vm.ResourceGroup -VmName $vm.VmName -Script $script
+    if ($out -notmatch 'active') { throw "lab-load did not start on $($vm.VmName): $out $script:LastRunCommandStderr" }
+    Write-Ok "Load generator running on $($vm.VmName) for $Minutes min (unit lab-load)"
+}
+
+function Stop-VmLoad([hashtable]$Outputs) {
+    $vm = Get-OnPremVmTarget $Outputs
+    $out = Invoke-VmRunCommand -ResourceGroup $vm.ResourceGroup -VmName $vm.VmName -Script 'systemctl stop lab-load 2>/dev/null; systemctl reset-failed lab-load 2>/dev/null; systemctl is-active lab-load || true'
+    Write-Ok "Load generator stopped on $($vm.VmName) ($($out.Trim()))"
+}
+
+function Get-VmLoadStatus([hashtable]$Outputs) {
+    $vm = Get-OnPremVmTarget $Outputs
+    return (Invoke-VmRunCommand -ResourceGroup $vm.ResourceGroup -VmName $vm.VmName -Script 'systemctl is-active lab-load || true; journalctl -u lab-load -n 2 --no-pager -o cat 2>/dev/null || true').Trim()
+}
+
+# Orders API traffic through one region's APIM, from its gateway logs (ResponseCode mix + p95 latency).
+function Get-OrdersGatewaySummary([hashtable]$Outputs, [ValidateSet('primary', 'dr')][string]$Region = 'primary', [int]$Minutes = 15) {
+    $apim = if ($Region -eq 'primary') { $Outputs['apim_primary_name'] } else { $Outputs['apim_dr_name'] }
+    $q = @"
+ApiManagementGatewayLogs
+| where TimeGenerated > ago(${Minutes}m)
+| where _ResourceId endswith "/service/$($apim.ToLower())" and ApiId == "orders-api"
+| summarize Calls = count(), OK = countif(ResponseCode < 400), E5xx = countif(ResponseCode >= 500), T429 = countif(ResponseCode == 429), P95ms = round(percentile(TotalTime, 95), 0) by OperationId
+| order by OperationId asc
+"@
+    return @(Invoke-LawQuery -WorkspaceId (Get-RequiredOutput $Outputs 'law_customer_id') -Query $q -Timespan 'PT2H')
+}
+
+function Get-GetOrderPolicyUrl([hashtable]$Outputs) {
+    $sub = Get-LabSubscriptionId
+    return "/subscriptions/$sub/resourceGroups/$($Outputs['rg_primary'])/providers/Microsoft.ApiManagement/service/$($Outputs['apim_primary_name'])/apis/orders-api/operations/getOrder/policies/policy?api-version=2022-08-01"
+}
+
+# Removes every FAULT_* env var from the primary orders-api (and optionally restores APP_VERSION) in ONE update.
+function Reset-AcaFaults([hashtable]$Outputs, [string]$App = 'orders-api', [string]$AppVersion) {
+    $envs = Invoke-Az @('containerapp', 'show', '-g', $Outputs['rg_primary'], '-n', $App, '--query', 'properties.template.containers[0].env')
+    $faults = @($envs | Where-Object { ([string]$_['name']).StartsWith('FAULT_') } | ForEach-Object { [string]$_['name'] })
+    $current = @($envs | Where-Object { $_['name'] -eq 'APP_VERSION' } | ForEach-Object { [string]$_['value'] })
+    $needVersion = $AppVersion -and ($current -notcontains $AppVersion)
+    if (-not $faults.Count -and -not $needVersion) { Write-Ok "Primary $App already at baseline (no FAULT_* vars$(if ($AppVersion) { ", APP_VERSION=$AppVersion" }))"; return }
+    $azArgs = @('containerapp', 'update', '-g', $Outputs['rg_primary'], '-n', $App)
+    if ($faults.Count) { $azArgs += '--remove-env-vars'; $azArgs += $faults }
+    if ($needVersion) { $azArgs += @('--set-env-vars', "APP_VERSION=$AppVersion") }
+    Invoke-Az $azArgs | Out-Null
+    Write-Ok "Primary $App reset: removed [$($faults -join ', ')]$(if ($needVersion) { "; APP_VERSION -> $AppVersion" })"
+}
+
+# Shared verify output for the in-region scenarios (S06-S08).
+function Show-InRegionStatus([hashtable]$Outputs, [string]$Id, [string]$Title, [int]$Minutes = 15, [string[]]$EnvNames = @('APP_VERSION')) {
+    $app = if ($Outputs['aca_app_name']) { $Outputs['aca_app_name'] } else { 'orders-api' }
+    Write-ScenarioBanner -Id $Id -Title $Title -Action 'verify' -Simulates 'In-region incident in East US 2 (ops agent, fix in place).' `
+        -Expected 'app-lab-* alert fired for eus2, NO dr-lab-* alert, probes and Front Door stay on East US 2.'
+    Write-Step 'Primary orders-api'
+    $show = Invoke-Az @('containerapp', 'show', '-g', $Outputs['rg_primary'], '-n', $app)
+    $envs = $show['properties']['template']['containers'][0]['env']
+    Write-Info "Latest revision: $($show['properties']['latestRevisionName'])"
+    foreach ($n in (@($EnvNames) + @($envs | Where-Object { ([string]$_['name']).StartsWith('FAULT_') } | ForEach-Object { $_['name'] }) | Select-Object -Unique)) {
+        $v = @($envs | Where-Object { $_['name'] -eq $n } | ForEach-Object { $_['value'] })
+        Write-Info ("{0,-18} = {1}" -f $n, $(if ($v.Count) { $v[0] } else { '(not set)' }))
+    }
+    Write-Step 'Load generator (on-prem VM)'
+    Write-Info (Get-VmLoadStatus $Outputs)
+    Write-Step "Orders API through apim-eus2 (gateway logs, last $Minutes min)"
+    $g = @(Get-OrdersGatewaySummary $Outputs 'primary' $Minutes)
+    if ($g.Count) { $g | ForEach-Object { [pscustomobject]$_ } | Format-Table OperationId, Calls, OK, E5xx, T429, P95ms -AutoSize | Out-String -Width 200 | Write-Host }
+    else { Write-Warn2 'No gateway-log rows yet (ingestion lag 2-5 min).' }
+    Write-Step "ApiProbe_CL (last $Minutes min) - must stay green: this is NOT a regional outage"
+    $p = @(Get-ProbeSummary $Outputs $Minutes)
+    $p | ForEach-Object { [pscustomobject]$_ } | Format-Table Target, Total, Ok, Failed, ApimRegion -AutoSize | Out-String -Width 200 | Write-Host
+    Write-Step 'Fired alerts (last hour)'
+    $appAlerts = @(Get-FiredAlerts 'app-lab-')
+    $dr = @(Get-FiredAlerts 'dr-lab-')
+    if ($appAlerts.Count) { $appAlerts | Format-Table -AutoSize | Out-String -Width 200 | Write-Host; Write-Ok "$($appAlerts.Count) app-lab-* alert(s)" } else { Write-Warn2 'No app-lab-* alert yet (5 min evaluation + ingestion lag).' }
+    if ($dr.Count) { $dr | Format-Table -AutoSize | Out-String -Width 200 | Write-Host; Write-Fail "$($dr.Count) dr-lab-* alert(s) fired - this scenario should not trip DR alerts" } else { Write-Ok 'No dr-lab-* alerts (expected)' }
+}
+
+# Zone posture of the request path per region (S09). Read-only.
+# App Gateway v2 and Standard public IPs in AZ regions are zone-redundant unless pinned to a single zone.
+function Get-PlatformZoneVerdict([object[]]$Zones) {
+    $n = @($Zones).Count
+    if ($n -eq 1) { return 'no (pinned to one zone)' }
+    if ($n -ge 2) { return 'yes' }
+    return 'yes (platform default)'
+}
+
+function Get-ZonePosture([hashtable]$Outputs) {
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $fmt = { param($z) $a = @($z | Where-Object { $_ }); if ($a.Count) { $a -join ',' } else { 'none (regional)' } }
+    foreach ($r in @(@{ n = 'East US 2'; rg = $Outputs['rg_primary']; agw = $Outputs['agw_primary_name']; apim = $Outputs['apim_primary_name'] },
+            @{ n = 'Central US'; rg = $Outputs['rg_dr']; agw = $Outputs['agw_dr_name']; apim = $Outputs['apim_dr_name'] })) {
+        $agw = Invoke-Az @('network', 'application-gateway', 'show', '-g', $r.rg, '-n', $r.agw, '--query', '{sku:sku.name,cap:autoscaleConfiguration,zones:zones,pip:frontendIPConfigurations[0].publicIPAddress.id}') -AllowFail
+        if ($agw) {
+            $z = @($agw['zones'] | Where-Object { $_ }); $rows.Add([pscustomobject]@{ Region = $r.n; Component = 'Application Gateway'; Resource = $r.agw; Sku = $agw['sku']; Zones = $(if ($z.Count) { $z -join ',' } else { 'none pinned (zone-redundant by default)' }); SurvivesZoneLoss = (Get-PlatformZoneVerdict $z) })
+            if ($agw['pip']) {
+                $pip = Invoke-Az @('network', 'public-ip', 'show', '--ids', $agw['pip'], '--query', '{name:name,sku:sku.name,zones:zones}') -AllowFail
+                if ($pip) { $pz = @($pip['zones'] | Where-Object { $_ }); $rows.Add([pscustomobject]@{ Region = $r.n; Component = 'App Gateway public IP'; Resource = $pip['name']; Sku = $pip['sku']; Zones = $(if ($pz.Count) { $pz -join ',' } else { 'none pinned (zone-redundant by default)' }); SurvivesZoneLoss = $(if ($pip['sku'] -eq 'Standard') { Get-PlatformZoneVerdict $pz } else { 'no' }) }) }
+            }
+        }
+        $envs = @(Invoke-Az @('containerapp', 'env', 'list', '-g', $r.rg, '--query', '[].{name:name,zr:properties.zoneRedundant}') -AllowFail)
+        foreach ($e in $envs) { if ($e) { $rows.Add([pscustomobject]@{ Region = $r.n; Component = 'Container Apps environment'; Resource = $e['name']; Sku = 'Consumption'; Zones = $(if ($e['zr']) { 'zone-redundant' } else { 'none (regional)' }); SurvivesZoneLoss = $(if ($e['zr']) { 'yes' } else { 'no' }) }) } }
+        $apim = Invoke-Az @('apim', 'show', '-g', $r.rg, '-n', $r.apim, '--query', '{sku:sku.name,cap:sku.capacity,zones:zones}') -AllowFail
+        if ($apim) { $az = @($apim['zones']); $rows.Add([pscustomobject]@{ Region = $r.n; Component = 'API Management'; Resource = $r.apim; Sku = "$($apim['sku']) x$($apim['cap'])"; Zones = (& $fmt $az); SurvivesZoneLoss = $(if ($az.Count -ge 2) { 'yes' } else { 'no' }) }) }
+    }
+    $vm = Invoke-Az @('vm', 'show', '-g', $Outputs['rg_onprem'], '-n', $Outputs['onprem_vm_name'], '--query', '{loc:location,size:hardwareProfile.vmSize,zones:zones}') -AllowFail
+    if ($vm) { $rows.Add([pscustomobject]@{ Region = $vm['loc']; Component = 'Probe VM (simulated on-prem)'; Resource = $Outputs['onprem_vm_name']; Sku = $vm['size']; Zones = (& $fmt @($vm['zones'])); SurvivesZoneLoss = 'no (single VM, test client)' }) }
+    return $rows
+}

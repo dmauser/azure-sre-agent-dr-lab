@@ -44,6 +44,12 @@ locals {
       apim_nsg     = azurerm_network_security_group.apim["primary"].id
       vnet_primary = azurerm_virtual_network.region["primary"].id
       vnet_onprem  = azurerm_virtual_network.onprem.id
+      # In-region scenarios S06-S09 (ops agent): env faults on the primary orders-api,
+      # an APIM operation policy and the lab-load generator on the on-prem VM.
+      primary_app  = azurerm_container_app.orders["primary"].id
+      primary_env  = azurerm_container_app_environment.region["primary"].id
+      apim_primary = azurerm_api_management.region["primary"].id
+      onprem_vm    = azurerm_linux_virtual_machine.onprem.id
     },
     var.deploy_internet_ingress ? {
       afd_profile = azurerm_cdn_frontdoor_profile.lab[0].id
@@ -200,7 +206,7 @@ resource "azurerm_role_definition" "controller_actions" {
   count       = local.controller_enabled ? 1 : 0
   name        = "${var.prefix}-scenario-controller-${local.s}"
   scope       = azurerm_resource_group.global.id
-  description = "DR lab Scenario Controller: start/cancel the Chaos experiment, fault NSG rules, on-prem peering, DNS A record, Front Door origins and DR orders-api scale/image."
+  description = "DR lab Scenario Controller: start/cancel the Chaos experiment, fault NSG rules, on-prem peering, DNS A record, Front Door origins, DR orders-api scale/image, primary orders-api env faults, primary APIM operation policies and on-prem VM run-command (load generator)."
 
   permissions {
     actions = [
@@ -226,6 +232,14 @@ resource "azurerm_role_definition" "controller_actions" {
       "Microsoft.App/containerApps/write",
       "Microsoft.App/managedEnvironments/read",
       "Microsoft.App/managedEnvironments/join/action",
+      "Microsoft.ApiManagement/service/read",
+      "Microsoft.ApiManagement/service/apis/read",
+      "Microsoft.ApiManagement/service/apis/operations/read",
+      "Microsoft.ApiManagement/service/apis/operations/policies/read",
+      "Microsoft.ApiManagement/service/apis/operations/policies/write",
+      "Microsoft.ApiManagement/service/apis/operations/policies/delete",
+      "Microsoft.Compute/virtualMachines/read",
+      "Microsoft.Compute/virtualMachines/runCommand/action",
     ]
   }
 
@@ -241,6 +255,31 @@ resource "azurerm_role_assignment" "controller_actions" {
   for_each           = local.controller_action_scopes
   scope              = each.value
   role_definition_id = azurerm_role_definition.controller_actions[0].role_definition_resource_id
+  principal_id       = azurerm_user_assigned_identity.controller[0].principal_id
+  principal_type     = "ServicePrincipal"
+}
+
+# A VM run command (S06-S08 load generator) is asynchronous: its result is read from
+# /subscriptions/<id>/providers/Microsoft.Compute/locations/<region>/operations/<id>, which
+# ARM authorizes with Microsoft.Compute/locations/operations/read at subscription scope.
+# This read-only, single-action role is the only subscription-scope grant the controller holds.
+resource "azurerm_role_definition" "controller_compute_ops_read" {
+  count       = local.controller_enabled ? 1 : 0
+  name        = "${var.prefix}-scenario-controller-compute-ops-read-${local.s}"
+  scope       = "/subscriptions/${var.subscription_id}"
+  description = "DR lab Scenario Controller: read the status of asynchronous Compute operations (VM run-command results). Read-only."
+
+  permissions {
+    actions = ["Microsoft.Compute/locations/operations/read"]
+  }
+
+  assignable_scopes = ["/subscriptions/${var.subscription_id}"]
+}
+
+resource "azurerm_role_assignment" "controller_compute_ops_read" {
+  count              = local.controller_enabled ? 1 : 0
+  scope              = "/subscriptions/${var.subscription_id}"
+  role_definition_id = azurerm_role_definition.controller_compute_ops_read[0].role_definition_resource_id
   principal_id       = azurerm_user_assigned_identity.controller[0].principal_id
   principal_type     = "ServicePrincipal"
 }

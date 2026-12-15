@@ -14,6 +14,7 @@ consumer path that needs an explicit failover decision (private DNS) and an inte
 - [Scenario 01 — APIM region outage](#scenario-01--apim-region-outage-12-min)
 - [Scenario 03 — Major incident P1](#scenario-03--major-incident-p1-optional-5-min)
 - [Scenario 05 — Full regional failure](#scenario-05--full-regional-failure-10-min)
+- [In-region act — S06–S09](#in-region-act--s06s09-optional-10-min-per-scenario)
 - [Closing the demo](#closing-the-demo-3-min)
 - [If something goes wrong live](#if-something-goes-wrong-live)
 - [Timing reference](#timing-reference)
@@ -74,6 +75,7 @@ Start a background call loop so the audience can watch responses change region:
 | 29–34 | S03 P1 (optional) | ITSM drives the agent — same runbook from a ServiceNow P1 |
 | 34–42 | **S05 region loss** | The DR agent lives in the DR region — it keeps working when East US 2 is gone |
 | 42–45 | Close | Review mode, least privilege, cost, what production looks like |
+| (+10) | S06 bad release (optional) | Not every incident is regional — the ops agent rolls back in place while the DR agent stays quiet |
 
 ### Per-scenario flow
 
@@ -252,6 +254,65 @@ unreachable over A2A — it proceeds alone. Approve; verify internal path now an
 ./scripts/reset-lab.ps1
 ```
 
+## In-region act — S06–S09 (optional, ~10 min per scenario)
+
+Use it as a standalone session for application/ops audiences, or right after S04 as the counterpoint to the regional
+story. The message: **most incidents are not regional, and the cheapest correct fix is in place.**
+
+> "Everything so far was about a region that is gone. Most of your pages are not that. The region is up, the health
+> checks are green — and customers are still hurting. That is the ops agent's job, and the most important thing it
+> does is *not* fail over."
+
+Decision boundary to put on screen (from [ARCHITECTURE.md](ARCHITECTURE.md#in-region-vs-regional-incidents)):
+
+| Region is … | Signals | Owner | Action |
+|---|---|---|---|
+| Unreachable | Probes fail, Front Door origin down, Service Health — `dr-lab-*` | `sre-dr-cus` | Fail over around it |
+| Up but misbehaving | 5xx / latency / 429 in APIM gateway logs — `app-lab-*`; health probes green | `sre-ops-eus2` | Fix in place |
+
+**S06 bad release (recommended):**
+
+```powershell
+./scenarios/s06-bad-release/inject.ps1          # release 1.4.0, ~40 % 500s on order lookups, starts lab-load
+```
+
+> "Friday afternoon, release 1.4.0 goes out. Lookups start failing. Front Door is green, the health probe is green,
+> the DR agent sees nothing — correctly."
+
+While waiting for `app-lab-orders-5xx-eus2` (5–12 min), show `./scenarios/s06-bad-release/verify.ps1` (5xx only on
+`getOrder`, probes green, **no** `dr-lab-*`). When the thread opens on `sre-ops-eus2`, point out: the new revision
+and `APP_VERSION 1.4.0`, the console `TypeError` line, the A2A check with the DR agent ("not regional"), and **one**
+proposed fix — `az containerapp revision copy --from-revision <previous>` (single revision mode, so no traffic
+split). Approve (needs the opt-in roles) or run the reset as "the step the agent proposed".
+
+```powershell
+./scenarios/s06-bad-release/reset.ps1           # -KeepLoad to go straight into S07/S08
+```
+
+**S07 latency / S08 throttling (pick one):** same shape. S07 shows `BackendTime ≈ TotalTime` proving the backend is
+slow (escalation variant: add S01 and watch the ops agent hand off to the DR agent). S08 shows 429s that never reach
+the backend and an out-of-band `rate-limit-by-key` policy that exists only in East US 2 — drift the agent finds by
+comparing with Central US and Terraform. Ask: *"Would failing over fix the 429s?"* — yes, and that is exactly why it
+would be the wrong fix.
+
+**S09 zone resilience review (no fault, 3 min):**
+
+```powershell
+./scenarios/s09-zone-resilience-review/inject.ps1 -Send   # or paste the printed prompt into the ops chat
+./scenarios/s09-zone-resilience-review/verify.ps1         # ground truth to compare against the answer
+```
+
+> "Can East US 2 survive losing one datacenter without failing over at all?" Point out that the network edge already
+> does (App Gateway v2 and its Standard public IP are zone-redundant by platform default when no zones are pinned),
+> that the real gaps are the Container Apps environment (recreation — the lab's `zone_redundant` switch) and APIM,
+> whose zones need Premium, the dominant cost.
+
+All four are also cards in the Scenario Controller.
+
+> **Review mode tip:** the ops agent asks approval even for read-only calls (e.g. reading an APIM policy) — approve
+> read prompts promptly or the investigation starves. If an incident thread stalls (pending approval or a hung A2A
+> call), recover with `./scripts/ask-agent.ps1 -Agent ops -ThreadId <id> -Cancel -Message '...'`.
+
 ## Closing the demo (3 min)
 
 - **Review mode**: the agent investigates and prepares, a human approves routing changes.
@@ -274,6 +335,9 @@ unreachable over A2A — it proceeds alone. Approve; verify internal path now an
 | Internal path still on East US 2 after failover | DNS TTL 30 s + client cache — wait 30–60 s, re-run call |
 | Chaos experiment fails to start | `./scenarios/s01-apim-region-outage/inject.ps1 -UseScript` |
 | Scenario Controller unavailable or stale | Switch to the workbook and `./scripts/watch-lab.ps1`; check `<controller_url>/healthz` later ([TROUBLESHOOTING.md](TROUBLESHOOTING.md#scenario-controller)) |
+| `app-lab-*` alert is slow (S06–S08) | Needs ≥ 20 gateway calls in 10 min — check `lab-load` in `verify.ps1`; meanwhile ask `sre-ops-eus2` in chat: *"Investigate 5xx on the Orders API in East US 2"* |
+| No incident thread on `sre-ops-eus2` | Response plan `app-lab-inregion` missing → `./scripts/configure-sre-agent.ps1 -Agent ops`; meanwhile use chat |
+| A `dr-lab-*` alert fires during S06–S09 | Not expected — run `verify.ps1`; check for a leftover regional fault (`./scripts/reset-lab.ps1`) |
 | Everything is a mess | `./scripts/reset-lab.ps1` (2–3 min), then `./scripts/validate.ps1` |
 
 ## Timing reference
@@ -284,6 +348,8 @@ unreachable over A2A — it proceeds alone. Approve; verify internal path now an
 | Log Analytics ingestion latency | 1–3 min |
 | `dr-lab-api-unreachable-*` alert after inject | 2–5 min |
 | `dr-lab-service-health-eastus2` after S02 inject | 1–3 min |
+| `app-lab-*` alert after S06–S08 inject (gateway-log ingestion + 5-min evaluation) | 5–12 min |
+| S09 zone review answer | 2–5 min |
 | Alert → agent thread | < 1 min |
 | Agent investigation | 3–6 min |
 | Front Door failover (internet) | 1–3 min |

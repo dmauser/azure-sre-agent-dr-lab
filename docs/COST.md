@@ -90,7 +90,12 @@ Notes:
   Diagnostic settings (APIM gateway, App Gateway, Front Door, Container Apps logs) sit inside the upper end of that
   range; Front Door health-probe and access logs grow with probe frequency — drop those categories to save ingestion.
 - **Alerts**: the log alerts evaluate every minute (`PT1M`); at 5 minutes they would cost $1.50 each.
-  `dr-lab-probe-telemetry-missing` evaluates every 5 minutes (≈ $1.50/month).
+  `dr-lab-probe-telemetry-missing` evaluates every 5 minutes (≈ $1.50/month). The six in-region rules
+  (`app-lab-orders-{5xx,latency,throttled}-{eus2,cus}`, scenarios S06–S08) evaluate every 5 minutes: ≈ $9/month in
+  total, not included in the totals above.
+- **In-region load generator** (S06–S08): a transient systemd unit (`lab-load`) on the existing probe VM making ~2
+  calls/s for 30 minutes per scenario. No new resources; the extra APIM/Container Apps requests and gateway-log
+  ingestion (a few MB per run) are negligible.
 - **APIM Premium promotion** (optional step of the failover runbook): Premium unit $3.829/hour while promoted.
 - Internet ingress (`-SkipInternet` removes it): AGW ×2 + 2 public IPs + Front Door + availability test ≈ **$399/month**.
 
@@ -126,7 +131,8 @@ Typical active-flow consumption (Microsoft Learn examples):
 Guard-rails configured or recommended by the lab:
 
 - one automated investigation per incident (`maxAutomatedInvestigationAttempts: 1`);
-- only `dr-lab-*` Sev1/Sev2 alerts reach the DR agent; the ops agent has no incident plan;
+- only `dr-lab-*` Sev1/Sev2 alerts reach the DR agent, and only `app-lab-*` Sev2/Sev3 alerts reach the ops agent
+  (response plan `app-lab-inregion`, also one automated investigation per incident, 1-hour merge window);
 - a single schedule (daily readiness at 13:00 UTC);
 - **set the monthly active-flow limit** to the minimum (500 AAU) for a lab — portal step in
   [AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md#4c-monthly-agent-unit-limit);
@@ -169,6 +175,20 @@ What changes when the pattern goes to production (monthly, 730 h):
 **Rough production run-rate ≈ US$7,800/month** (APIM Premium 2 units, WAF_v2, Front Door Premium, zone-redundant ACA,
 rest unchanged) — ≈ US$13,400/month with zone-redundant APIM — before traffic, reservations or savings plans.
 APIM Premium is by far the dominant line.
+
+### Zone redundancy
+
+The lab deploys without availability-zone redundancy (Terraform `zone_redundant = false`). Scenario
+[S09](scenarios/09-zone-resilience-review.md) asks the ops agent to review this. What it costs to close each gap:
+
+| Component | How | Cost impact | Recreation? |
+|---|---|---|---|
+| App Gateway + public IP | Nothing — both keep `zones = []` and are zone-redundant by platform default (App Gateway v2, Standard public IP) | $0; optional min capacity 2 for warm capacity is the WAF_v2 line above (+$291 for both regions) | No |
+| Container Apps environment | `-var zone_redundant=true` | $0 for the environment; ≥ 2–3 warm replicas per region is the "zone-redundant Container Apps" line above (+$99) | Yes (environment and apps) |
+| API Management | Premium, ≥ 2 units spread across zones | The dominant cost: +$11,085/month for both regions vs 2× Developer (above) | No — in-place SKU upgrade, 30–45 min |
+
+Toggling `zone_redundant` itself adds no meaningful cost; the capacity that makes it effective does. APIM zone
+redundancy needs the Premium tier; the Developer tier used by the lab has no zone support and no SLA.
 
 ## Checking actual spend
 

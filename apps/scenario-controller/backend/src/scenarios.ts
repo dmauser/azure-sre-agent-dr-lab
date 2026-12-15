@@ -1,5 +1,5 @@
 /**
- * Scenario actions (S01-S05 inject / verify / reset) and the manual
+ * Scenario actions (S01-S09 inject / verify / reset) and the manual
  * failover / failback fallback. Each one reimplements the matching PowerShell
  * script under scenarios/ and scripts/ through Azure Resource Manager and the
  * Logs Ingestion API, using the controller's managed identity.
@@ -16,6 +16,7 @@ import {
   addDenyRule,
   cancelChaos,
   readApp,
+  readAlerts,
   readChaos,
   readDns,
   readOrigins,
@@ -28,6 +29,23 @@ import {
 } from './state.js';
 import { activeServiceHealth, newTrackingId, sendServiceHealth } from './telemetry.js';
 import { fireMajorIncident } from './sre.js';
+import {
+  THROTTLE_POLICY,
+  deleteOperationPolicy,
+  faultNames,
+  isThrottlePolicy,
+  lastGoodVersion,
+  putOperationPolicy,
+  readAppEnv,
+  readOperationPolicy,
+  setAppEnv,
+  startVmLoad,
+  stopVmLoad,
+  vmLoadStatus,
+  zonePosture,
+  zoneTable,
+} from './inregion.js';
+import { type AlertKind, readGatewayHealth, ruleName } from './monitor.js';
 import type { ActionRecord, Snapshot } from './types.js';
 
 type Logger = (level: ActionRecord['log'][number]['level'], message: string) => void;
@@ -40,6 +58,16 @@ export interface ScenarioDef {
   story: string;
   expected: string;
   severity: 'major' | 'medium' | 'minor';
+  /** 'failover' = regional DR drills (S01-S05, DR agent); 'in-region' = fixed in place by the ops agent (S06-S09). */
+  group?: 'failover' | 'in-region';
+  owner?: string;
+  alert?: string;
+  agentAction?: string;
+  drStance?: string;
+  /** Prompt to paste into the owning agent (scenarios without an alert). */
+  prompt?: string;
+  /** Inject changes nothing in Azure. */
+  noFault?: boolean;
   inject: Step;
   verify: Step;
   reset: Step;
@@ -166,6 +194,169 @@ function verifyFailoverState(say: Logger, snap: Snapshot | undefined): boolean {
   return r.every(Boolean) && verifyServing(say, snap, 'dr');
 }
 
+// ------------------------------------------------------------------ in-region building blocks (S06-S09)
+
+const BAD_VERSION = '1.4.0';
+const BASELINE_VERSION = '1.0.0';
+const appAlert = (kind: AlertKind) => ruleName(kind, 'primary');
+const LOAD_MINUTES = 30;
+
+export const ZONE_REVIEW_PROMPT =
+  'Review the zone resilience of the primary region (East US 2) for the orders API path: Application Gateway, its public IP, the Container Apps environment, API Management and the on-prem probe VM. For each, tell me whether it survives the loss of one availability zone, what it would cost to fix, and whether any fix needs recreation.';
+
+/*
+ * No in-memory "previous state": reset derives the baseline from Azure so it works after a controller
+ * restart, a CLI inject or an agent's partial fix:
+ *   - orders-api: remove every FAULT_* variable; APP_VERSION back to the newest revision that ran clean
+ *     (no FAULT_*, not the bad version), else the DR app's version, else 1.0.0.
+ *   - APIM: the getOrder operation is baselined WITHOUT an operation-level policy (Terraform manages none),
+ *     so reset deletes whatever operation policy is there.
+ */
+
+async function startLoad(say: Logger): Promise<void> {
+  say('info', `Starting consumer load on ${config.onpremVm} (systemd unit lab-load, ${LOAD_MINUTES} min) - run-command takes ~30-60 s`);
+  const out = await startVmLoad(LOAD_MINUTES);
+  say('ok', `Load generator running on ${config.onpremVm} (lab-load: ${out.split('\n').pop()})`);
+}
+
+async function stopLoad(say: Logger): Promise<void> {
+  try {
+    const out = await stopVmLoad();
+    say('ok', `Load generator stopped on ${config.onpremVm} (lab-load: ${out.split('\n').pop() || 'inactive'})`);
+  } catch (error) {
+    say('warn', `Could not stop lab-load: ${error instanceof Error ? error.message : String(error)} (it stops by itself after ${LOAD_MINUTES} min)`);
+  }
+}
+
+async function showEnv(say: Logger): Promise<Record<string, string>> {
+  const { env, latestRevision, latestReady } = await readAppEnv(config.rgPrimary);
+  const names = [...new Set(['APP_VERSION', 'FAULT_ERROR_RATE', 'FAULT_LATENCY_MS', ...faultNames(env)])];
+  const shown = names.map((k) => `${k}=${env[k] ?? '(unset)'}`).join(', ');
+  say('info', `Primary ${config.appName}: ${shown}`);
+  say(latestRevision === latestReady ? 'info' : 'warn', `Latest revision ${latestRevision} (ready: ${latestReady || 'none'})`);
+  return env;
+}
+
+async function showLoad(say: Logger): Promise<void> {
+  try {
+    const out = await vmLoadStatus();
+    say(/^active/.test(out) ? 'ok' : 'warn', `lab-load on ${config.onpremVm}: ${out.replace(/\n/g, ' | ')}`);
+  } catch (error) {
+    say('warn', `lab-load status unavailable: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** Expected app-lab-* alert fired, no dr-lab-* alert fired and no failover (DNS still on primary). */
+async function verifyInRegion(say: Logger, snap: Snapshot | undefined, expectedAlert: string): Promise<boolean> {
+  try {
+    const g = (await readGatewayHealth()).primary;
+    if (!g?.calls) say('warn', 'Gateway logs (apim-eus2, last 10 min): no orders-api calls yet (ingestion lag 2-5 min; is lab-load running?)');
+    else
+      say(
+        'info',
+        `Gateway logs (apim-eus2, last 10 min): ${g.calls} calls · getOrder 5xx ${g.getOrder5xx}/${g.getOrderCalls} (${g.getOrder5xxPct ?? 0}%) · p95 ${g.p95Ms} ms (backend ${g.p95BackendMs} ms) · 429s ${g.throttled429}`,
+      );
+  } catch (error) {
+    say('warn', `Gateway logs unavailable: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const [appAlerts, drAlerts] = await Promise.all([readAlerts(config.appAlertPrefix), readAlerts(config.drAlertPrefix)]);
+  const firedApp = appAlerts.filter((a) => a.condition === 'Fired');
+  for (const a of firedApp) say('info', `Fired: ${a.name} (${a.severity}, ${a.state}) at ${a.firedAt}`);
+  const expected = firedApp.find((a) => a.name.toLowerCase() === expectedAlert.toLowerCase());
+  const firedDr = drAlerts.filter((a) => a.condition === 'Fired');
+  const r = [
+    check(say, Boolean(expected), `${expectedAlert} fired at ${expected?.firedAt}`, `${expectedAlert} not fired yet (log alerts evaluate every 5 min; allow ~5-12 min of load)`),
+    check(say, firedDr.length === 0, 'No dr-lab-* alert fired (not a regional incident)', `dr-lab-* alerts fired: ${firedDr.map((a) => a.name).join(', ')}`),
+    check(say, snap?.dns.target === 'primary', 'DNS still on East US 2 (no failover)', `DNS target ${snap?.dns.target ?? 'unknown'}`),
+  ];
+  return r.every(Boolean);
+}
+
+function sayRollout(say: Logger, what: string, r: { state: string; latestRevision: string; latestReady: string }): void {
+  const ready = r.latestRevision && r.latestRevision === r.latestReady;
+  say(ready ? 'ok' : 'warn', `${what}: revision ${r.latestRevision || '?'} ${ready ? 'ready' : `not ready yet (provisioning ${r.state}, latest ready ${r.latestReady || 'none'})`}`);
+}
+
+async function s06Inject(say: Logger): Promise<boolean> {
+  const { env, latestRevision } = await readAppEnv(config.rgPrimary);
+  say('info', `Before: APP_VERSION=${env.APP_VERSION ?? '(unset)'}, revision ${latestRevision} (reset rolls back to the last clean revision's version)`);
+  const r = await setAppEnv(config.rgPrimary, { APP_VERSION: BAD_VERSION, FAULT_ERROR_RATE: '0.4' });
+  sayRollout(say, `Primary ${config.appName}: APP_VERSION=${BAD_VERSION}, FAULT_ERROR_RATE=0.4 (~40% of GET /orders/{id} → 500)`, r);
+  await startLoad(say);
+  say('info', `Expect ${appAlert('5xx')} in ~5-12 min (gateway-log ingestion + 5 min evaluation).`);
+  return true;
+}
+
+/** Last good release, derived from Azure (see the note above). */
+async function rollbackVersion(say: Logger): Promise<string> {
+  const good = await lastGoodVersion(config.rgPrimary, BAD_VERSION);
+  if (good) {
+    say('info', `Last clean revision: ${good.revision} (APP_VERSION=${good.version})`);
+    return good.version;
+  }
+  const dr = (await readApp(config.rgDr))?.appVersion;
+  const version = dr && dr !== STALE_VERSION && dr !== BAD_VERSION ? dr : BASELINE_VERSION;
+  say('info', `No clean revision in the history - using APP_VERSION=${version} (${version === dr ? 'DR orders-api' : 'lab baseline'})`);
+  return version;
+}
+
+/** Removes every FAULT_* variable (like Reset-AcaFaults) and, when asked, restores APP_VERSION - in ONE update. */
+async function resetPrimaryApp(say: Logger, restoreVersion: boolean): Promise<void> {
+  const { env } = await readAppEnv(config.rgPrimary);
+  const faults = faultNames(env);
+  const needsVersion = restoreVersion && (env.APP_VERSION === BAD_VERSION || !env.APP_VERSION);
+  const version = needsVersion ? await rollbackVersion(say) : undefined;
+  if (!faults.length && !version) {
+    say('ok', `Primary ${config.appName} already at baseline (no FAULT_* vars, APP_VERSION=${env.APP_VERSION ?? '(unset)'})`);
+    return;
+  }
+  const r = await setAppEnv(config.rgPrimary, version ? { APP_VERSION: version } : {}, faults);
+  sayRollout(say, `Primary ${config.appName} reset: removed [${faults.join(', ') || 'none'}]${version ? `; APP_VERSION → ${version}` : ''}`, r);
+}
+
+async function s06Reset(say: Logger): Promise<boolean> {
+  await resetPrimaryApp(say, true);
+  await stopLoad(say);
+  return true;
+}
+
+async function s07Inject(say: Logger): Promise<boolean> {
+  const r = await setAppEnv(config.rgPrimary, { FAULT_LATENCY_MS: '2000' });
+  sayRollout(say, `Primary ${config.appName}: FAULT_LATENCY_MS=2000 (/orders and /orders/{id} slow, /healthz unaffected)`, r);
+  await startLoad(say);
+  say('info', `Expect ${appAlert('latency')} in ~5-12 min.`);
+  return true;
+}
+
+async function s07Reset(say: Logger): Promise<boolean> {
+  await resetPrimaryApp(say, false);
+  await stopLoad(say);
+  return true;
+}
+
+const opLabel = () => `${config.apimPrimary}/${config.apimApiId}/${config.apimThrottledOperation}`;
+
+async function s08Inject(say: Logger): Promise<boolean> {
+  const existing = await readOperationPolicy();
+  if (existing && !isThrottlePolicy(existing)) say('warn', `${opLabel()} already had an operation policy - it is replaced now and reset deletes it (baseline = no operation policy)`);
+  await putOperationPolicy(THROTTLE_POLICY);
+  say('ok', `Operation policy on ${opLabel()}: rate-limit-by-key calls=5 / 60 s per client IP (callers get 429)`);
+  await startLoad(say);
+  say('info', `Expect ${appAlert('throttled')} in ~5-12 min.`);
+  return true;
+}
+
+async function s08Reset(say: Logger): Promise<boolean> {
+  const current = await readOperationPolicy();
+  if (current !== undefined) {
+    if (!isThrottlePolicy(current)) say('info', `Operation policy on ${opLabel()} is not the injected one (edited by an agent or a human?) - removing it anyway`);
+    await deleteOperationPolicy();
+    say('ok', `Operation policy removed from ${opLabel()} (API-level policy applies again)`);
+  } else say('ok', `No operation policy on ${opLabel()} (already clean)`);
+  await stopLoad(say);
+  return true;
+}
+
 // ------------------------------------------------------------------ scenarios
 
 export const scenarios: ScenarioDef[] = [
@@ -276,6 +467,100 @@ export const scenarios: ScenarioDef[] = [
       say(removed ? 'ok' : 'info', removed ? `Removed ${removed}` : 'No Front Door deny rule present');
       await s01Reset(say);
       await s02Reset(say);
+      return true;
+    },
+  },
+  {
+    id: 's06',
+    title: 'S06 · Bad release',
+    summary: `Release ${BAD_VERSION} of the primary orders-api fails ~40% of GET /orders/{id} with HTTP 500. /healthz stays green.`,
+    story: 'A bad deployment, not a regional outage: health probes and Front Door stay green, so nothing fails over.',
+    expected: 'Ops agent correlates the 5xx spike with the new revision and proposes a rollback in East US 2.',
+    severity: 'medium',
+    group: 'in-region',
+    owner: 'sre-ops-eus2',
+    alert: `${appAlert('5xx')} (Sev2)`,
+    agentAction: 'Investigate the revision history, propose rolling back to the previous revision / APP_VERSION (with approval).',
+    drStance: 'Stays out - not regional, no failover.',
+    inject: (say) => s06Inject(say),
+    verify: async (say, snap) => {
+      const env = await showEnv(say);
+      await showLoad(say);
+      const a = check(say, env.FAULT_ERROR_RATE !== undefined, `Fault active: FAULT_ERROR_RATE=${env.FAULT_ERROR_RATE}`, 'FAULT_ERROR_RATE not set (rolled back or not injected)');
+      return (await verifyInRegion(say, snap(), appAlert('5xx'))) && a;
+    },
+    reset: (say) => s06Reset(say),
+  },
+  {
+    id: 's07',
+    title: 'S07 · Latency degradation',
+    summary: 'The primary orders-api answers /orders and /orders/{id} ~2 s slower. /healthz stays fast.',
+    story: 'Slow but up: users feel it, health probes do not. A performance incident to fix in place.',
+    expected: 'Ops agent finds the slow backend (not APIM, not the network) and proposes fixing the app config in East US 2.',
+    severity: 'minor',
+    group: 'in-region',
+    owner: 'sre-ops-eus2',
+    alert: `${appAlert('latency')} (Sev3)`,
+    agentAction: 'Break latency down by hop (APIM vs backend), spot FAULT_LATENCY_MS on the new revision and propose removing it.',
+    drStance: 'Stays out - latency in one region is not a failover trigger.',
+    inject: (say) => s07Inject(say),
+    verify: async (say, snap) => {
+      const env = await showEnv(say);
+      await showLoad(say);
+      const a = check(say, env.FAULT_LATENCY_MS !== undefined, `Fault active: FAULT_LATENCY_MS=${env.FAULT_LATENCY_MS}`, 'FAULT_LATENCY_MS not set');
+      return (await verifyInRegion(say, snap(), appAlert('latency'))) && a;
+    },
+    reset: (say) => s07Reset(say),
+  },
+  {
+    id: 's08',
+    title: 'S08 · APIM throttling misconfiguration',
+    summary: 'An operation policy on getOrder limits each client IP to 5 calls / 60 s, so consumers get HTTP 429.',
+    story: 'A gateway config change, not an outage: the backend is healthy, APIM rejects the calls.',
+    expected: 'Ops agent traces the 429s to the getOrder operation policy and proposes removing / fixing it.',
+    severity: 'minor',
+    group: 'in-region',
+    owner: 'sre-ops-eus2',
+    alert: `${appAlert('throttled')} (Sev3)`,
+    agentAction: 'Find the 429s in the APIM gateway logs, read the operation-level policy and propose reverting the rate-limit.',
+    drStance: 'Stays out - a config error would follow the traffic to Central US.',
+    inject: (say) => s08Inject(say),
+    verify: async (say, snap) => {
+      const policy = await readOperationPolicy();
+      const a = check(say, isThrottlePolicy(policy), `rate-limit-by-key (5 / 60 s) present on ${opLabel()}`, `No injected rate limit on ${opLabel()}`);
+      await showLoad(say);
+      return (await verifyInRegion(say, snap(), appAlert('throttled'))) && a;
+    },
+    reset: (say) => s08Reset(say),
+  },
+  {
+    id: 's09',
+    title: 'S09 · Zone resilience review',
+    summary: 'No fault. Ask the ops agent to review whether the East US 2 orders API path survives the loss of one availability zone.',
+    story: 'A proactive review: the agent reads the zone posture, explains the gaps, cost and which fixes need recreation.',
+    expected: 'Ops agent reports per-component zone resilience, cost to fix and recreation impact. Verify shows the actual posture.',
+    severity: 'minor',
+    group: 'in-region',
+    owner: 'sre-ops-eus2',
+    alert: 'None - paste the prompt into the ops agent',
+    agentAction: 'Review App Gateway, public IP, Container Apps environment, APIM and the probe VM for zone resilience (read-only).',
+    drStance: 'Not involved - zone resilience is an in-region design question.',
+    prompt: ZONE_REVIEW_PROMPT,
+    noFault: true,
+    inject: async (say) => {
+      say('info', 'Nothing is injected. Paste this prompt into the ops agent (sre-ops-eus2):');
+      say('ok', ZONE_REVIEW_PROMPT);
+      return true;
+    },
+    verify: async (say) => {
+      const rows = await zonePosture();
+      for (const line of zoneTable(rows)) say('info', line);
+      const gaps = rows.filter((r) => r.survivesZoneLoss !== 'yes' && r.region !== 'dr');
+      say(gaps.length ? 'warn' : 'ok', gaps.length ? `Not zone-resilient in East US 2: ${gaps.map((g) => g.component).join(', ')}` : 'All East US 2 components are zone-resilient');
+      return true;
+    },
+    reset: async (say) => {
+      say('info', 'Nothing to reset - S09 changes nothing.');
       return true;
     },
   },

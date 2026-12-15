@@ -2,9 +2,11 @@
 # Azure SRE Agents (Microsoft.App/agents): one per region, so DR orchestration
 # survives the loss of the primary region.
 #
-#   sre-ops-eus2  East US 2   day-to-day app/workload agent. In production its
-#                             incidents come from ServiceNow; in the lab it is
-#                             used from chat and consults the DR agent over A2A.
+#   sre-ops-eus2  East US 2   day-to-day app/workload agent. Owns the in-region
+#                             app-lab-* alerts (5xx, latency, throttling on the
+#                             regional APIM) through its own Azure Monitor
+#                             incident platform - in production these come from
+#                             ServiceNow - and consults the DR agent over A2A.
 #   sre-dr-cus    Central US  DR orchestrator. Owns the Azure Monitor incident
 #                             platform (dr-lab-* alerts), the P1 HTTP trigger and
 #                             the daily DR readiness task. Its region, resource
@@ -25,7 +27,7 @@ locals {
       name     = "sre-ops-eus2"
       location = var.primary_location
       rg_key   = "primary"
-      incident = false
+      incident = true # in-region app-lab-* alerts (stand-in for the production ServiceNow feed)
     }
     dr = {
       name     = "sre-dr-cus"

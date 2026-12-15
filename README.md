@@ -9,8 +9,10 @@ company Contoso has two kinds of API consumers:
 - **Internet** clients that come in through **Azure Front Door** → **Application Gateway** → internal APIM. Front Door
   fails over automatically. The agent checks it and stops it from flapping back too early.
 
-Everything is deployed with Terraform and PowerShell 7. It ships five failure scenarios (Chaos Studio, simulated
-Service Health, an ITSM major-incident webhook, DR drift, full region loss) and two pre-configured SRE agents.
+Everything is deployed with Terraform and PowerShell 7. It ships nine scenarios — five regional failures (Chaos
+Studio, simulated Service Health, an ITSM major-incident webhook, DR drift, full region loss) and four in-region
+incidents the ops agent fixes in place without failing over (bad release, latency, APIM throttling drift, zone
+resilience review) — and two pre-configured SRE agents.
 An **Azure Monitor workbook** ([docs/WORKBOOK.md](docs/WORKBOOK.md)) shows in the portal who is serving traffic, the
 failover timeline with the measured RTO, regional component health, alerts and control-plane changes.
 The **Scenario Controller** ([docs/CONTROLLER.md](docs/CONTROLLER.md)) is a web console hosted in Central US,
@@ -31,7 +33,7 @@ without a terminal.
 - [Deploying it with GitHub Copilot](#deploying-it-with-github-copilot)
 - [Azure resources](#azure-resources)
 - [The Orders API](#the-orders-api)
-- [The five scenarios](#the-five-scenarios)
+- [The scenarios](#the-scenarios)
 - [Azure SRE Agent setup](#azure-sre-agent-setup)
 - [Running a demo](#running-a-demo)
 - [Resetting, failing back and destroying](#resetting-failing-back-and-destroying)
@@ -332,7 +334,9 @@ out-of-band.
 
 ---
 
-## The five scenarios
+## The scenarios
+
+**Regional (S01–S05)** — the region is unreachable or at risk; the DR agent owns it.
 
 | # | Scenario | What it simulates | Signal | Handled by | Failover? |
 |---|---|---|---|---|---|
@@ -341,6 +345,16 @@ out-of-band.
 | [03](docs/scenarios/03-major-incident-p1.md) | Major incident P1 | ITSM (ServiceNow-style) webhook → HTTP trigger | `major-incident-p1` | `sre-dr-cus` | Only with evidence |
 | [04](docs/scenarios/04-dr-config-drift.md) | DR config drift | DR `APP_VERSION` stale | Daily `dr-readiness-daily` | `sre-dr-cus` | No: fix drift |
 | [05](docs/scenarios/05-full-region-failure.md) | Full regional failure | Peering cut, Front Door blocked, APIM down, Service Health incident, ops agent unavailable | All | `sre-dr-cus` **alone** | Yes |
+
+**In-region (S06–S09)** — the region is up but misbehaving; the ops agent fixes it in place. Front Door, App Gateway
+and the deep health probe only test `/healthz`, so they stay healthy and no `dr-lab-*` alert fires.
+
+| # | Scenario | What it simulates | Signal | Handled by | Failover? |
+|---|---|---|---|---|---|
+| [06](docs/scenarios/06-bad-release.md) | Bad release | New revision 1.4.0, ~40 % HTTP 500 on order lookups | `app-lab-orders-5xx-eus2` Sev2 | `sre-ops-eus2` | **No**: roll back |
+| [07](docs/scenarios/07-latency-degradation.md) | Latency degradation | Every call ~2 s, still 200 | `app-lab-orders-latency-eus2` Sev3 | `sre-ops-eus2` | **No**: fix in place |
+| [08](docs/scenarios/08-apim-throttling.md) | APIM throttling | Out-of-band rate limit on `getOrder` (policy drift) | `app-lab-orders-throttled-eus2` Sev3 | `sre-ops-eus2` | **No**: remove policy |
+| [09](docs/scenarios/09-zone-resilience-review.md) | Zone resilience review | No fault — single-zone exposure review | Chat prompt | `sre-ops-eus2` | **No**: report only |
 
 ```powershell
 ./scenarios/s01-apim-region-outage/inject.ps1
@@ -355,6 +369,8 @@ Safety rules (enforced in the agents' prompts and RBAC):
 - **DNS records are never deleted**, only updated.
 - Failback happens only after the primary has been healthy for **15 minutes**.
 - When the primary control plane is degraded, the agents prefer resources in the DR region.
+- In-region incidents (`app-lab-*`) are never failed over: the ops agent asks the DR agent over A2A whether the event
+  is regional, and otherwise proposes one in-place fix (rollback, restart / scale out, policy removal).
 
 Full catalogue: [docs/scenarios/README.md](docs/scenarios/README.md).
 
@@ -364,7 +380,7 @@ Full catalogue: [docs/scenarios/README.md](docs/scenarios/README.md).
 
 | Agent | Region | Role | Subagents | Triggers |
 |---|---|---|---|---|
-| `sre-ops-eus2` | East US 2 | App incidents (production: ServiceNow) | `app-incident-investigator` | Chat, A2A |
+| `sre-ops-eus2` | East US 2 | App incidents, fixed in place (production: ServiceNow) | `app-incident-investigator` | Alerts `app-lab-*` (Sev2/3) → response plan `app-lab-inregion`, chat, A2A |
 | `sre-dr-cus` | Central US | Regional DR owner | `regional-failover`, `dr-readiness`, `dr-status` (read-only A2A) | Alerts `dr-lab-*` (Sev1/2) → response plan, daily readiness task 13:00 UTC, HTTP trigger `major-incident-p1` |
 
 Configuration-as-code lives in [`sre-agent/`](sre-agent/): common prompts, subagents, skills (KQL library, Front Door
@@ -391,6 +407,8 @@ A 45-minute script with talk tracks is in [docs/SRE-DEMO-RUNBOOK.md](docs/SRE-DE
 4. **S01** for the main event: approve the runbook and watch the internal path move to Central US.
 5. **S05** for the finale: the ops agent is gone and the DR agent leads alone.
 6. Ask for failback after recovery.
+7. Optional in-region act: **S06** (bad release) to show the ops agent rolling back in place while the DR agent stays
+   quiet, and **S09** for a zone-resilience review.
 
 ---
 
@@ -492,7 +510,7 @@ delay), DNS still resolving the old IP, agents not receiving alerts, HTTP trigge
 │   ├── ask-agent.ps1           Chat with an SRE Agent from the terminal (start/continue/cancel threads)
 │   ├── sre-approvals.ps1       List what an incident thread is waiting for (pending approvals)
 │   └── lib/                    Shared helpers (common.ps1, runbook.ps1)
-├── scenarios/                  s01…s05: inject / verify / reset (+ _common)
+├── scenarios/                  s01…s09: inject / verify / reset (+ _common, incl. the load.sh traffic generator)
 ├── sre-agent/                  Agent configuration as code
 │   ├── common-prompts/  subagents/  skills/  knowledge/
 │   ├── scheduled-tasks/  http-triggers/  incident-filters.json

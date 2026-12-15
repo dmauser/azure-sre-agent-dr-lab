@@ -79,18 +79,22 @@ export async function call<T = unknown>(
   resource: string,
   body?: unknown,
   timeoutMs = 30_000,
+  extraHeaders: Record<string, string> = {},
 ): Promise<HttpResult<T>> {
   const started = Date.now();
   const response = await fetch(url, {
     method,
     headers: {
       authorization: `Bearer ${await getToken(resource)}`,
+      // APIM policy GETs content-negotiate: without this they return bare XML instead of the ARM JSON envelope.
+      accept: 'application/json',
       'content-type': 'application/json',
+      ...extraHeaders,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });
-  const text = await response.text();
+  const text = (await response.text()).replace(/^\uFEFF/, '');
   let parsed: T | undefined;
   try {
     parsed = text ? (JSON.parse(text) as T) : undefined;
@@ -109,8 +113,9 @@ export async function arm<T = unknown>(
   method: 'GET' | 'PUT' | 'PATCH' | 'DELETE' | 'POST',
   path: string,
   body?: unknown,
+  headers?: Record<string, string>,
 ): Promise<HttpResult<T>> {
-  return call<T>(method, `${ARM}${path}`, resources.arm, body);
+  return call<T>(method, `${ARM}${path}`, resources.arm, body, 30_000, headers);
 }
 
 /** Follows nextLink paging for ARM list operations. */

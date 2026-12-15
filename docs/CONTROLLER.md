@@ -1,7 +1,7 @@
 # Scenario Controller
 
 The Scenario Controller is a web console for the lab. It shows the architecture live, traces the failover and
-failback step by step, and lets a presenter inject and reset the five scenarios without a terminal. It runs as an
+failback step by step, and lets a presenter inject and reset the nine scenarios without a terminal. It runs as an
 Azure Container App in **Central US**, so it stays up while East US 2 is down. Everyone must sign in with
 **Microsoft Entra ID**.
 
@@ -53,7 +53,8 @@ From top to bottom:
 | **Status gauges** | DNS target (PRIMARY / DR), Front Door origin states, DR orders-api `minReplicas` and running replicas, Chaos experiment status, active `dr-lab-*` alerts, DR APIM SKU (read-only), injected faults | ARM, Alerts Management |
 | **Client views** | *Internet client* and *Internal (on-prem) client* side by side: last status, `x-apim-region`, `x-backend-region`, latency, resolved IP or origin, and a sparkline of status and region | Controller probes, ApiProbe_CL |
 | **Probe charts** | Per-minute success and failure by target over the lookback window | ApiProbe_CL |
-| **Scenarios** | Cards S01–S05 with **Inject**, **Verify** and **Reset** (each with a confirmation dialog), plus **Manual failover** and **Manual failback**. Live output of each action is streamed in the card. | ARM writes |
+| **Scenarios** | Two groups of cards with **Inject**, **Verify** and **Reset** (each with a confirmation dialog). *Regional failover drills*: S01–S05 (DR agent) plus **Manual failover** and **Manual failback**. *In-region incidents — ops agent, no failover*: S06–S09, each showing the owning agent, the expected alert, the expected agent action, the DR agent's stance and its **live signals** (alert state plus the one metric that scenario moves; S09 has an on-demand zone table). Live output of each action is streamed in the card. | ARM writes, VM run command |
+| **In-region monitor** | Above the S06–S09 cards, refreshed every 30 seconds: orders-api gateway health per region over the last 10 minutes (`getOrder` 5xx %, p95 `TotalTime`, HTTP 429 count), the nine `app-lab-*` alert rules (log and metric; *fired / resolved / quiet*), the orders-api revision, `APP_VERSION`, any `FAULT_*` variables, replica and restart counts per region, and the `getOrder` operation policy on the primary APIM. See [In-region monitor](#in-region-monitor). | `ApiManagementGatewayLogs`, Alerts Management, Azure Monitor metrics, ARM |
 | **Timeline** | Chaos executions, alerts fired and resolved, and activity-log writes on the DNS record, Front Door origins, the DR container app, NSGs, peerings and the VM run command, each with its actor | Activity log, Alerts Management, Chaos |
 | **SRE Agent threads** | Recent investigations on the DR agent `sre-dr-cus`, with status and whether one is waiting for approval | SRE Agent data plane |
 
@@ -67,7 +68,7 @@ flowchart LR
         acr[(ACR Basic<br/>scenario-controller:hash)] -.->|AcrPull, managed identity| app
         id[[UAMI<br/>id-drlab-controller]] --- app
     end
-    app -->|ARM reads + scenario writes| arm[(Azure Resource Manager<br/>DNS, Front Door, Container Apps,<br/>NSGs, peerings, Chaos, activity log)]
+    app -->|ARM reads + scenario writes| arm[(Azure Resource Manager<br/>DNS, Front Door, Container Apps,<br/>NSGs, peerings, Chaos, APIM op policy,<br/>VM run command, activity log)]
     app -->|KQL| law[(Log Analytics<br/>ApiProbe_CL)]
     app -->|Logs Ingestion| dcr[(DCR<br/>SimulatedServiceHealth_CL)]
     app -->|GET /orders-api/orders<br/>Orders.Read token| afd[Azure Front Door]
@@ -95,7 +96,8 @@ flowchart LR
 | Activity log, actor mapping | `backend/src/activity.ts`, `config.ts` |
 | Controller probes (internet client) | `backend/src/probes.ts` |
 | Log Analytics, Logs Ingestion | `backend/src/telemetry.ts` |
-| Scenarios S01–S05, manual failover/failback | `backend/src/scenarios.ts` |
+| Scenarios S01–S09, manual failover/failback | `backend/src/scenarios.ts` |
+| In-region helpers: env faults, APIM operation policy, on-prem load generator, zone posture | `backend/src/inregion.ts` |
 | SRE Agent data plane | `backend/src/sre.ts` |
 | Diagram, tracker, client views, cards | `frontend/src/components/*.tsx` |
 
@@ -168,6 +170,87 @@ confirmation first.
 
 **Verify** checks the scenario's expected state, for example that the DR region is serving traffic after S01.
 
+### In-region incidents (S06–S09)
+
+These cards sit in their own group, *In-region incidents — ops agent, no failover*. The owner is the ops agent
+`sre-ops-eus2`. Each incident is fixed in place in East US 2, and nothing fails over. Every card acts only on
+`rg-<prefix>-primary-eus2`. The orders-api faults never touch `/healthz`, so health probes and Front Door stay green.
+The DR agent `sre-dr-cus` is expected to stay out or answer that the incident is not regional.
+
+| Card | Inject | Expected alert → agent action | Reset |
+|---|---|---|---|
+| **S06** Bad release | Sets `APP_VERSION=1.4.0` and `FAULT_ERROR_RATE=0.4` on the primary orders-api in one update (new revision; HTTP 500 on `GET /orders/{id}`), waits for the rollout, starts load | `app-lab-orders-5xx-eus2` (Sev2) → the ops agent investigates and proposes a rollback | Removes **every** `FAULT_*` variable and rolls `APP_VERSION` back (see [Reset is derived from Azure](#reset-is-derived-from-azure)) in one update; stops load |
+| **S07** Latency degradation | Sets `FAULT_LATENCY_MS=2000` on the primary orders-api, waits for the rollout, starts load | `app-lab-orders-latency-eus2` (Sev3) → the ops agent finds the slow revision | Removes every `FAULT_*` variable (`APP_VERSION` untouched); stops load |
+| **S08** APIM throttling misconfiguration | PUTs a `rate-limit-by-key` policy (5 calls / 60 s per client IP) on `orders-api` / `getOrder` in the primary APIM, replacing any existing operation policy (the log warns if one was there); starts load | `app-lab-orders-throttled-eus2` (Sev3) → the ops agent finds the policy | Deletes any `getOrder` operation policy (the lab baseline has none), re-reads to confirm it is gone; stops load |
+| **S09** Zone resilience review | Nothing is changed. The card shows the review prompt (with **Copy prompt**) to paste into `sre-ops-eus2` | No alert. The agent reviews zone posture and the cost and recreation impact of each fix | Nothing to undo |
+
+- **Load generator.** S06–S08 need consumer traffic. The controller does what `Start-VmLoad` / `Stop-VmLoad` in
+  `scenarios/_common/common.ps1` do:
+  - It calls the VM **run command** on the on-prem VM.
+  - It writes `scenarios/_common/load.sh` to `/opt/lab/load.sh`. The build copies that file into `dist/`.
+  - It starts the transient systemd unit `lab-load` for 30 minutes.
+  - Reset runs `systemctl stop lab-load`.
+  - The controller's own run commands are not counted as the DR runbook's smoke-test step.
+  - A run command that ends *Failed* or *Canceled* fails the action, so a load generator that never started is not
+    reported as running. The VM accepts one run command at a time; the controller runs only one action at a time.
+- **Rollouts are awaited.** Every env change waits for the container app to leave *InProgress* before and after the
+  PATCH (up to 3 minutes), so a second change never hits a `409`. It then waits up to 2 more minutes for the new
+  revision to be ready, and the log says whether it is. The app's `latestReadyRevisionName` can lag several minutes
+  behind a revision that is already serving, so readiness is judged from the latest revision itself: *Provisioned*,
+  *Healthy* and *Running* (what `az containerapp revision list` shows). The in-region monitor uses the same rule for
+  its *rolling out* flag.
+- **Verify (S06–S08)** shows several things:
+  - the gateway health line for East US 2 (last 10 minutes: calls, `getOrder` 5xx, p95, 429s) — the same numbers the
+    alert rule evaluates;
+  - the app env and the latest revision, or the APIM operation policy;
+  - the `lab-load` status;
+  - which `app-lab-*` alerts are firing (matched on the exact rule name).
+
+  It passes when the expected `app-lab-*` alert has fired, no `dr-lab-*` alert has fired, and DNS still points to the
+  primary region.
+- **Verify (S09)** is read-only. It prints a zone table for each region and the on-prem VM, then lists the East US 2
+  components that would not survive the loss of one zone. The table covers:
+  - App Gateway and its public IP. An App Gateway **v2** and a **Standard** public IP are zone-redundant by platform
+    default in regions with availability zones (both lab regions have them), unless they are pinned to a single zone.
+    So *no zones* or *two or more zones* counts as **yes** (shown as *zone-redundant by platform default* when the
+    resource lists no zones), and exactly one zone counts as **no** (*pinned*). See
+    [Reliability in Application Gateway v2](https://learn.microsoft.com/azure/reliability/reliability-application-gateway-v2)
+    and [Public IP addresses — availability zones](https://learn.microsoft.com/azure/virtual-network/ip-services/public-ip-addresses#availability-zone).
+    A v1 gateway or a Basic public IP counts only when it lists two or more zones;
+  - the Container Apps environment: **no** unless `zoneRedundant` is `true`;
+  - APIM SKU, capacity and zones: the **Developer** tier is always **no** (single unit, no zone support); other tiers
+    need two or more zones;
+  - the probe VM, which is always **no** (a single VM).
+
+  The same data is available as JSON from `GET /api/zones`.
+#### Reset is derived from Azure
+
+The controller keeps **no scenario state**, so a reset works after a controller restart, a new revision, or an inject
+made from the CLI. Each reset reads the current state from
+Azure and returns it to the lab baseline:
+
+| Card | Baseline | How reset finds it |
+|---|---|---|
+| S06 | No `FAULT_*` variables; `APP_VERSION` of the last good release | All `FAULT_*` variables are removed. If `APP_VERSION` is `1.4.0` (or unset), the rollback version is the `APP_VERSION` of the **newest primary revision with no `FAULT_*` variable and a version other than `1.4.0`** (revision history, sorted by creation time). Fallbacks: the DR orders-api's version (unless it is the stale S04 version or `1.4.0`), then `1.0.0`. |
+| S07 | No `FAULT_*` variables | All `FAULT_*` variables are removed; `APP_VERSION` is left alone. |
+| S08 | No operation policy on `getOrder` (the API-level policy applies) | `DELETE` with `If-Match: *`, then a `GET` that must return `404`. |
+
+If the app is already at baseline, reset says so and creates no revision.
+
+#### Parity with the CLI scripts
+
+| | CLI (`scenarios/s0x-*/*.ps1`) | Controller |
+|---|---|---|
+| Env faults | `az containerapp update --set-env-vars` | One ARM PATCH of `template.containers[].env`, awaited |
+| S06/S07 reset | `Reset-AcaFaults`: removes all `FAULT_*` | Same, plus the S06 version rollback above |
+| S08 policy | `az rest PUT/DELETE …/operations/getOrder/policies/policy` with `If-Match: *` | Same REST calls, identical policy XML, `DELETE` verified |
+| Policy read | `Invoke-AzRest` (falls back to `Invoke-WebRequest`, because `az rest` fails to decode the policy response on Windows) | `fetch` with `Accept: application/json`; the JSON envelope's `properties.value` (format `xml`, re-indented) |
+| Load | `Start-VmLoad` / `Stop-VmLoad` (run command, `load.sh`, unit `lab-load`) | Same script and unit; *Failed* run commands surface as errors |
+| Verify | Alert + no `dr-lab-*` alert + DNS on primary | Same checks, plus the gateway health line |
+
+The one remaining difference: the CLI records the pre-inject `APP_VERSION` in `.lab-state.json` and restores that
+value; the controller derives the same value from the revision history.
+
 **Manual failover / failback** are labelled *MANUAL FALLBACK – the SRE agents are the primary actors*:
 
 - **Failover:** DR `minReplicas` to 1, DNS to the DR IP, `agw-eus2` disabled.
@@ -177,6 +260,51 @@ confirmation first.
 `scripts/failover.ps1 -PromoteApim` if you need it ([ARCHITECTURE.md](ARCHITECTURE.md)).
 
 Only one action runs at a time. The card streams its log, and `GET /api/actions` keeps the recent history.
+
+| API | Purpose |
+|---|---|
+| `GET /api/scenarios` | Scenario list. Fields: `id`, `title`, `summary`, `story`, `expected`, `severity`, `group` (`failover` or `in-region`), `owner`, `alert`, `agentAction`, `drStance`, `prompt`, `noFault` |
+| `POST /api/scenarios/:id/:verb` | Runs `inject`, `verify` or `reset` (body `{"confirm": true}`) and returns the action record (`202`) |
+| `GET /api/actions`, `GET /api/actions/:id` | Action history and one action's log |
+| `GET /api/zones` | Read-only zone posture (S09) as JSON. Cached for 60 seconds; `?refresh=1` re-reads |
+| `GET /api/inregion` | Read-only in-region monitor as JSON (see below). Cached for 20 seconds |
+
+### In-region monitor
+
+The panel above the S06–S09 cards answers *is the incident visible, has the alert fired, and is the fault still in
+place?* without opening the portal. It is read-only and refreshes every 30 seconds (and 15 seconds after any action).
+
+| Block | Content | Source |
+|---|---|---|
+| **Gateway health** (per region) | Over the last 10 minutes — the window the `app-lab-*` rules use: total orders-api calls, `getOrder` 5xx count and % (and 5xx % over all operations, which is what `app-lab-orders-5xx` evaluates), p95 `TotalTime` and p95 `BackendTime`, HTTP 429 count. Tiles turn amber at 60 % of the alert threshold and red above it, once there are at least 20 calls. | `ApiManagementGatewayLogs` where `ApiId == 'orders-api'`, grouped by APIM instance |
+| **Alerts** | Nine rules: the log alerts `app-lab-orders-{5xx,latency,throttled}-{eus2,cus}` and the metric alerts `app-lab-orders-restarts-{eus2,cus}` (`RestartCount` max > 2 over 15 min) and `app-lab-orders-replicas-eus2` (`Replicas` max < 1 over 15 min, primary only — the DR app idles at 0 replicas by design, so that cell reads *not tracked*). Each shows **Fired** (open alert, with age), **Resolved** (fired in the last 24 h and auto-resolved), **Quiet** (no alert in 24 h) or **Rule missing**. Hover for rule name, signal type, severity and monitor state. | `scheduledQueryRules` and `metricAlerts` in `rg-<prefix>-global` + Alerts Management (matched on the alert rule name) |
+| **orders-api** (per region) | Latest revision (flagged *rolling out* until it is the latest ready one), `APP_VERSION`, every `FAULT_*` variable; **Replicas** (now / minimum over the last 15 min) and **Restarts** (max `RestartCount` over 15 min), the same window and aggregation the metric alerts use | Container Apps (ARM) + Azure Monitor metrics |
+| **getOrder policy** | *none*, *rate-limit-by-key 5 / 60 s (S08 injected)*, or *custom operation policy present* | APIM (ARM) |
+
+Each S06–S08 card repeats the signals that matter for it (S06: 5xx alert, `getOrder` 5xx %, release and
+`FAULT_ERROR_RATE`; S07: latency alert, p95, `FAULT_LATENCY_MS`; S08: throttled alert, 429 count, policy). The S09 card
+shows the replicas and restarts alerts with the current replica and restart counts, loads the zone table from
+`/api/zones` on demand, and lists the East US 2 components that would not survive a zone loss.
+
+Expect a lag: gateway logs reach Log Analytics in 2–5 minutes and the rules evaluate every 5 minutes, so the tiles turn
+red a few minutes before the alert shows *Fired*. Each source is read independently; if one fails, the panel shows the
+rest and names the failing source (`errors[]` in the JSON).
+
+`GET /api/inregion` returns:
+
+```jsonc
+{
+  "generatedAt": "…", "windowMinutes": 10, "metricWindowMinutes": 15,
+  "thresholds": { "minCalls": 20, "errorPct": 5, "p95Ms": 1000, "throttled": 10, "restarts": 2, "minReplicas": 1 },
+  "rules":   [{ "name": "app-lab-orders-5xx-eus2", "kind": "5xx", "region": "primary", "signal": "log", "status": "fired", "firedAt": "…" },
+              { "name": "app-lab-orders-restarts-eus2", "kind": "restarts", "region": "primary", "signal": "metric", "status": "quiet" }],
+  "gateway": { "primary": { "calls": 340, "getOrder5xxPct": 41.2, "p95Ms": 210, "throttled429": 0 }, "dr": { … } },
+  "containers": { "primary": { "replicas": 1, "minReplicas": 1, "restarts": 0 }, "dr": { … } },
+  "apps":    { "primary": { "latestRevision": "orders-api--0000005", "appVersion": "1.4.0", "faults": { "FAULT_ERROR_RATE": "0.4" } }, "dr": { … } },
+  "operationPolicy": { "operation": "getOrder", "present": false, "injectedThrottle": false },
+  "errors": []
+}
+```
 
 ## Sign-in
 
@@ -202,16 +330,18 @@ Terraform (`azapi_resource.controller_auth`):
 
 ## Identity and RBAC
 
-The user-assigned identity `id-<prefix>-controller-<suffix>` holds these roles and nothing at subscription scope.
+The user-assigned identity `id-<prefix>-controller-<suffix>` holds these roles. Its only subscription-scope grant is
+the single read action that VM run-command polling needs.
 
 | Role | Scope | Why |
 |---|---|---|
 | **AcrPull** | Controller ACR | Pull the image |
-| **Reader** | `rg-<prefix>-global`, `-primary-eus2`, `-dr-cus`, `-onprem`, `-control-cus` | Read DNS, Front Door, Container Apps, APIM SKU, alerts, Chaos, activity log |
-| **Log Analytics Reader** | Lab Log Analytics workspace | Query `ApiProbe_CL`, `SimulatedServiceHealth_CL` |
+| **Reader** | `rg-<prefix>-global`, `-primary-eus2`, `-dr-cus`, `-onprem`, `-control-cus` | Read DNS, Front Door, Container Apps (revisions and env), APIM SKU, alerts and alert rules (`scheduledQueryRules`, `metricAlerts`), Container Apps platform metrics (`Replicas`, `RestartCount`), Chaos, activity log |
+| **Log Analytics Reader** | Lab Log Analytics workspace | Query `ApiProbe_CL`, `SimulatedServiceHealth_CL`, `ApiManagementGatewayLogs` (in-region monitor) |
 | **Monitoring Metrics Publisher** | Lab DCR | S02: write the simulated Service Health record |
 | **SRE Agent Standard User** | `sre-dr-cus` only | List threads, fire the S03 HTTP trigger |
 | **`<prefix>-scenario-controller-<suffix>`** (custom) | Only the resources the scenarios touch ([below](#custom-role-actions)) | Scenario inject and reset, manual failover and failback |
+| **`<prefix>-scenario-controller-compute-ops-read-<suffix>`** (custom, one action) | Subscription | `Microsoft.Compute/locations/operations/read` only. A VM run command is asynchronous; its result is read from `/subscriptions/<id>/providers/Microsoft.Compute/locations/<region>/operations/<id>`, which ARM authorizes at subscription scope, so a resource-scoped role cannot cover it. Without it, the S06–S08 load start and stop fail with `403` after the command was submitted. Read-only: it exposes the status of Compute operations, not resources. |
 | **Orders.Read** (app role, not RBAC) | Orders API app registration | The internet client's authenticated call |
 
 ### Custom role actions
@@ -224,12 +354,23 @@ only these actions:
 | Chaos | `experiments/read`, `start/action`, `cancel/action` | The Chaos experiment |
 | Private DNS | `privateDnsZones/read`, `A/read`, `A/write` | The `contoso.internal` zone |
 | Front Door | `profiles/read`, `originGroups/read`, `origins/read`, `origins/write` | The Front Door profile |
-| Container Apps | `containerApps/read`, `write`, `managedEnvironments/read`, `join/action` | DR orders-api and its environment |
+| Container Apps | `containerApps/read`, `write`, `managedEnvironments/read`, `join/action` | DR orders-api and its environment (S04, manual failover); primary orders-api and its environment (S06, S07 env faults) |
 | NSG rules | `networkSecurityGroups/read`, `securityRules/read`, `write`, `delete` | Primary APIM NSG, primary App Gateway NSG |
 | Peering | `virtualNetworks/read`, `peer/action`, `virtualNetworkPeerings/read`, `write` | Primary and on-prem VNets |
+| APIM operation policy | `service/read`, `apis/read`, `apis/operations/read`, `apis/operations/policies/read`, `write`, `delete` | Primary APIM only (S08) |
+| VM run command | `virtualMachines/read`, `runCommand/action` | On-prem VM only (S06–S08 load generator) |
 
-The controller cannot read Key Vault, cannot change APIM, and cannot touch the agents' configuration. Its blast radius
-equals what the scenario scripts do. See also [SECURITY.md](SECURITY.md#scenario-controller).
+All of these are defined in `infra/terraform/controller.tf`:
+
+- the actions are in `azurerm_role_definition.controller_actions`;
+- the assignments are in `local.controller_action_scopes`, with the keys `primary_app`, `primary_env`, `apim_primary`
+  and `onprem_vm` for S06–S08;
+- the subscription-scope run-command polling grant is `azurerm_role_definition.controller_compute_ops_read` and
+  `azurerm_role_assignment.controller_compute_ops_read`.
+
+The controller cannot read Key Vault and cannot touch the agents' configuration. In APIM it can change only operation
+policies on the primary instance: no SKU, no scale, no other APIM settings. Its blast radius equals what the scenario
+scripts do. See also [SECURITY.md](SECURITY.md#scenario-controller).
 
 ## Deploy, update, remove
 
@@ -332,6 +473,12 @@ are free. To save money while the lab sits idle, deploy with `-SkipController`; 
 | SRE thread still shows *awaiting approval* after the incident was resolved | That flag comes from the agent's data plane and can remain set after resolution; open the thread in the SRE portal. |
 | Internet card says *anonymous /health/deep* in Azure | The Orders.Read app role assignment is missing or new; check `azuread_app_role_assignment.controller` and wait a few minutes for the token to include the role. |
 | Action fails with `AuthorizationFailed` | The resource is not in the custom role's assignment list; see [Identity and RBAC](#identity-and-rbac). |
+| In-region monitor tiles are red but the alert still says *Quiet* | Expected for 5–10 minutes: gateway-log ingestion lag plus the 5-minute rule evaluation. |
+| In-region monitor shows *no orders-api calls* during S06–S08 | `lab-load` is not running on the on-prem VM: run **Verify** on the card (it prints the unit status), or the VM is stopped. |
+| In-region monitor shows *Partial data - failing sources: …* | The named read failed (`gateway logs` = Log Analytics query, `app-lab alerts` = alert rules or Alerts Management, `orders-api primary|dr`, `metrics primary|dr` = Azure Monitor metrics for the container app, `apim operation policy`). The other blocks are still current; `GET /api/inregion` shows the error text. |
+| S06 reset restores an unexpected `APP_VERSION` | It uses the newest clean revision in the primary app's history; see [Reset is derived from Azure](#reset-is-derived-from-azure). Set the version by hand with `az containerapp update --set-env-vars APP_VERSION=…` if needed. |
+| S06–S08 action fails with *Run command … was submitted, but its status cannot be read* | The identity lacks `Microsoft.Compute/locations/operations/read` at subscription scope. Apply `azurerm_role_definition.controller_compute_ops_read` and `azurerm_role_assignment.controller_compute_ops_read` (targeted `terraform apply`). The command itself may still have run: check with **Verify**, or `systemctl is-active lab-load` on the VM. |
+| S08 shows *no operation policy* although one is present | APIM policy GETs content-negotiate: without `Accept: application/json` they return bare XML (with a UTF-8 BOM) instead of the ARM JSON envelope, and `format=rawxml` on a GET does the same. The controller sends `Accept: application/json` on every ARM call; a custom client must do the same. |
 | App does not start after `deploy-controller.ps1` | Check the logs (below); `/healthz` must answer on port 80. |
 
 ```powershell

@@ -18,7 +18,7 @@ description: Architecture of the Contoso Orders API regional failover lab - comp
 
 Global (resource group `rg-drlab-global`, Central US): private DNS zone `contoso.internal` linked to both regional
 VNets, Azure Front Door Standard, Log Analytics + App Insights, DCE/DCR for the custom tables, Key Vault with the
-gateway TLS certificate, all `dr-lab-*` alert rules.
+gateway TLS certificate, all `dr-lab-*` (regional) and `app-lab-*` (in-region) alert rules.
 
 Simulated on-premises (`rg-drlab-onprem`, West US 3): `vnet-drlab-onprem` 10.0.0.0/16 peered to both regions (stands
 in for ExpressRoute/VPN), Ubuntu VM `vm-drlab-onprem` running the synthetic probe every 30 s.
@@ -60,6 +60,25 @@ URL, trust and token after a failover. Terraform ignores the DNS record values, 
 Origin lock-down: App Gateway NSGs allow port 80 only from `AzureFrontDoor.Backend`, and the `orders-api` policy rejects
 App-Gateway-sourced requests whose `X-Azure-FDID` is not this lab's Front Door profile id (403).
 
+## In-region vs regional: who acts
+
+Not every bad signal is a regional event. Front Door, App Gateway and the deep health probe only test
+`/healthz`, so an application that *answers badly* keeps its region healthy and is never failed over automatically.
+
+| Symptom | Alert | Owner | Correct response |
+|---|---|---|---|
+| 5xx on some operations right after a release | `app-lab-orders-5xx-<region>` | ops agent | Roll back the release in place (revision copy / env rollback) |
+| p95 latency up, still HTTP 200 | `app-lab-orders-latency-<region>` | ops agent | Roll back the change or scale out; escalate only if the region is unreachable |
+| HTTP 429 from APIM, backend not called | `app-lab-orders-throttled-<region>` | ops agent | Remove/raise the out-of-band rate-limit policy |
+| orders-api replica restarting 3+ times in 15 min (crash loop, OOM) | `app-lab-orders-restarts-<region>` | ops agent | Correlate with the latest revision and `ContainerAppSystemLogs_CL`; roll back or raise resources in place |
+| Primary orders-api running fewer replicas than its floor (min 1) for 15 min | `app-lab-orders-replicas-eus2` | ops agent | Check revision health and `minReplicas`; restore in place. Hand off to DR only if the region itself is unreachable |
+| Gateway or backend unreachable, probes fail to connect | `dr-lab-*` | DR agent | Confirm regional, propose the approved failover |
+
+Zone posture: in this lab App Gateway v2 and its Standard public IP have no zones pinned, which makes them
+zone-redundant by platform default (they survive a zone loss; pinning them to one zone would be worse). The Container
+Apps environments (`zoneRedundant=false`, a creation-time property) and APIM (Developer tier; zones need Premium) are
+not zone-redundant (cost). Production should close those two gaps so a zone failure is absorbed inside the region
+instead of triggering a regional failover.
 ## Telemetry
 
 - `ApiProbe_CL` (synthetic probe, both paths) and `SimulatedServiceHealth_CL` in `law-drlab-<s>`.
@@ -69,3 +88,8 @@ App-Gateway-sourced requests whose `X-Azure-FDID` is not this lab's Front Door p
   Container Apps console/system logs → the same workspace.
 - Alerts `dr-lab-*` (incl. `dr-lab-probe-telemetry-missing` when the probe stops reporting) → Azure Monitor incident
   platform of `sre-dr-cus`.
+- Alerts `app-lab-*` (5xx ratio, p95 latency, 429s per region, from `ApiManagementGatewayLogs`; plus orders-api
+  `RestartCount` per region and primary `Replicas` below its floor, Container Apps metrics, all Sev3 except 5xx Sev2) →
+  Azure Monitor incident platform of `sre-ops-eus2` (response plan `app-lab-inregion`). The DR agent ignores them.
+- Workbook *DR Lab — Regional Failover*, section 6 *In-region health*: per-region 5xx %, p95 total vs backend, 429s,
+  active revision / `APP_VERSION`, replicas and restarts, `app-lab-*` alert history and live zone posture.

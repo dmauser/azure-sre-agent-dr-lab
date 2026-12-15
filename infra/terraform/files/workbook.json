@@ -1200,6 +1200,593 @@
       "name": "grp-changes"
     },
     {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "6. In-region health: Orders API per region (scenarios S06–S09)",
+        "expandable": true,
+        "expanded": true,
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "In-region incidents (scenarios **S06–S09**): the region is **up**, but the Orders API answers **wrong, slow or refused**. These are fixed **in place** by the ops agent (`sre-ops-eus2`, response plan `app-lab-inregion`), never by failing over. All panels below read the regional API Management gateway logs for the `orders-api` API only.\n\n| Scenario | What you see here | Alert (Sev) |\n|---|---|---|\n| [S06 Bad release](${repo_url}/blob/main/docs/scenarios/06-bad-release.md) | 5xx % up on **getOrder** only, in one region; a new `orders-api` revision / `APP_VERSION` just started | `${app_alert_prefix}orders-5xx-<region>` (Sev2) |\n| [S07 Latency degradation](${repo_url}/blob/main/docs/scenarios/07-latency-degradation.md) | p95 **total ≈ p95 backend**, both > 1 s: the time is spent in orders-api, not in APIM; `FAULTS: latencyMs` in the revision table | `${app_alert_prefix}orders-latency-<region>` (Sev3) |\n| [S08 APIM throttling](${repo_url}/blob/main/docs/scenarios/08-apim-throttling.md) | 429s on **getOrder** in one region; backend time empty for those calls (APIM refused them, orders-api never saw them) | `${app_alert_prefix}orders-throttled-<region>` (Sev3) |\n| [S09 Zone resilience review](${repo_url}/blob/main/docs/scenarios/09-zone-resilience-review.md) | Zone posture grid (Resource Graph) and replicas / restarts per region | `${app_alert_prefix}orders-replicas-${primary_short}`, `${app_alert_prefix}orders-restarts-<region>` (Sev3) |\n\n**Caller** column: calls from `${onprem_cidr}` come from the on-premises VM (internal probe every 30 s plus `lab-load` during S06–S08); calls from the App Gateway subnets (${agw_ranges}) carry the internet probe and the App Insights availability test. HTTP 401 from the App Gateway path are expected (unauthenticated availability test) and are not counted as errors."
+            },
+            "name": "inregion-help"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiManagementGatewayLogs\n| where ApiId == 'orders-api'\n| extend Caller = case(ipv4_is_in_any_range(CallerIpAddress, dynamic([${agw_ranges}])), 'internet (App Gateway: probe + availability test)', ipv4_is_in_range(CallerIpAddress, '${onprem_cidr}'), 'on-premises (probe + lab-load)', 'other')\n| summarize Requests = count(), Errors5xx = countif(ResponseCode >= 500 or ResponseCode == 0), Throttled429 = countif(ResponseCode == 429), P95TotalMs = percentile(TotalTime, 95), P95BackendMs = percentile(BackendTime, 95), LastSeen = max(TimeGenerated) by Region, Operation = OperationId, Caller\n| extend ErrorPct = round(100.0 * Errors5xx / Requests, 2), ApimOverheadMs = P95TotalMs - P95BackendMs\n| project Region, Operation, Caller, Requests, ErrorPct, Errors5xx, Throttled429, P95TotalMs, P95BackendMs, ApimOverheadMs, LastSeen\n| order by Region asc, Operation asc, Requests desc",
+              "size": 0,
+              "title": "Orders API through APIM: by region, operation and caller",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No data in the selected time range.",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Region",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "${primary_region_name}",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "${dr_region_name}",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "Requests",
+                    "formatter": 4,
+                    "formatOptions": {
+                      "palette": "blue"
+                    }
+                  },
+                  {
+                    "columnMatch": "ErrorPct",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": ">=",
+                          "thresholdValue": "5",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": ">",
+                          "thresholdValue": "0",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "Throttled429",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": ">=",
+                          "thresholdValue": "10",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": ">",
+                          "thresholdValue": "0",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "P95TotalMs",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": ">",
+                          "thresholdValue": "1000",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": ">",
+                          "thresholdValue": "300",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "inregion-summary"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiManagementGatewayLogs\n| where ApiId == 'orders-api'\n| summarize Requests = count() by bin(TimeGenerated, {TimeRange:grain}), Series = strcat(Region, ' ', OperationId)\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "Requests per region and operation",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "timechart",
+              "noDataMessage": "No data in the selected time range.",
+              "chartSettings": {
+                "showLegend": true
+              }
+            },
+            "name": "inregion-requests",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiManagementGatewayLogs\n| where ApiId == 'orders-api'\n| summarize Requests = count(), Errors = countif(ResponseCode >= 500 or ResponseCode == 0) by bin(TimeGenerated, {TimeRange:grain}), Series = strcat(Region, ' ', OperationId)\n| project TimeGenerated, Series, ErrorPct = round(100.0 * Errors / Requests, 1)\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "5xx rate (%) per region and operation (S06: getOrder only)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "timechart",
+              "noDataMessage": "No Orders API traffic in the selected time range.",
+              "chartSettings": {
+                "showLegend": true,
+                "ySettings": {
+                  "min": 0
+                }
+              }
+            },
+            "name": "inregion-5xx",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiManagementGatewayLogs\n| where ApiId == 'orders-api'\n| where isnotnull(BackendTime)\n| summarize Total = percentile(TotalTime, 95), Backend = percentile(BackendTime, 95) by bin(TimeGenerated, {TimeRange:grain}), Region\n| mv-expand Metric = dynamic(['total (client to APIM)', 'backend (orders-api)']) to typeof(string)\n| project TimeGenerated, Series = strcat(Region, ' p95 ', Metric), Ms = iff(Metric startswith 'total', Total, Backend)\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "p95 latency (ms): APIM total vs orders-api backend (S07: the two lines rise together)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "timechart",
+              "noDataMessage": "No data in the selected time range.",
+              "chartSettings": {
+                "showLegend": true,
+                "ySettings": {
+                  "min": 0
+                }
+              }
+            },
+            "name": "inregion-latency",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiManagementGatewayLogs\n| where ApiId == 'orders-api'\n| where ResponseCode == 429\n| summarize Throttled = count() by bin(TimeGenerated, {TimeRange:grain}), Series = strcat(Region, ' ', OperationId)\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "HTTP 429 per region and operation (S08: APIM refused, backend not called)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "timechart",
+              "noDataMessage": "No HTTP 429 in the selected time range (healthy).",
+              "chartSettings": {
+                "showLegend": true
+              }
+            },
+            "name": "inregion-429",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ContainerAppConsoleLogs_CL\n| where ContainerAppName_s == 'orders-api' and Log_s has 'listening on'\n| extend AppVersion = extract(@'orders-api (\\S+) \\(', 1, Log_s), Faults = extract(@'FAULTS: (.+)$', 1, Log_s)\n| summarize FirstStart = min(TimeGenerated), LastStart = max(TimeGenerated), ReplicaStarts = count(), AppVersion = take_any(AppVersion), Faults = take_any(Faults) by Revision = RevisionName_s, Env = EnvironmentName_s\n| extend Region = case(Env == '${aca_env_primary}', '${primary_region_name}', Env == '${aca_env_dr}', '${dr_region_name}', Env)\n| order by Region asc, LastStart desc\n| extend Rank = row_number(1, prev(Region) != Region)\n| project Region, Status = iff(Rank == 1, 'active (latest start)', 'previous'), Revision, AppVersion, Faults = iff(isempty(Faults), '-', Faults), FirstStart, LastStart, ReplicaStarts",
+              "size": 0,
+              "title": "orders-api revisions and APP_VERSION (container start-up log, last 7 days)",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No orders-api start-up logs in the last 7 days.",
+              "timeContext": {
+                "durationMs": 604800000
+              },
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Region",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "${primary_region_name}",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "${dr_region_name}",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "Status",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "active (latest start)",
+                          "representation": "blue",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "Faults",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "-",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "inregion-revisions"
+          },
+          {
+            "type": 10,
+            "content": {
+              "chartId": "workbook-inregion-replicas-primary",
+              "version": "MetricsItem/2.0",
+              "size": 0,
+              "chartType": 2,
+              "resourceType": "microsoft.app/containerapps",
+              "metricScope": 0,
+              "resourceIds": [
+                "${orders_primary_id}"
+              ],
+              "timeContextFromParameter": "TimeRange",
+              "timeContext": {
+                "durationMs": 14400000
+              },
+              "metrics": [
+                {
+                  "namespace": "microsoft.app/containerapps",
+                  "metric": "microsoft.app/containerapps--Replicas",
+                  "aggregation": 3
+                },
+                {
+                  "namespace": "microsoft.app/containerapps",
+                  "metric": "microsoft.app/containerapps--RestartCount",
+                  "aggregation": 3
+                }
+              ],
+              "title": "${primary_region_name} orders-api: replicas and restarts (max)",
+              "gridSettings": {
+                "rowLimit": 10000
+              }
+            },
+            "name": "inregion-replicas-primary",
+            "customWidth": "50"
+          },
+          {
+            "type": 10,
+            "content": {
+              "chartId": "workbook-inregion-replicas-dr",
+              "version": "MetricsItem/2.0",
+              "size": 0,
+              "chartType": 2,
+              "resourceType": "microsoft.app/containerapps",
+              "metricScope": 0,
+              "resourceIds": [
+                "${orders_dr_id}"
+              ],
+              "timeContextFromParameter": "TimeRange",
+              "timeContext": {
+                "durationMs": 14400000
+              },
+              "metrics": [
+                {
+                  "namespace": "microsoft.app/containerapps",
+                  "metric": "microsoft.app/containerapps--Replicas",
+                  "aggregation": 3
+                },
+                {
+                  "namespace": "microsoft.app/containerapps",
+                  "metric": "microsoft.app/containerapps--RestartCount",
+                  "aggregation": 3
+                }
+              ],
+              "title": "${dr_region_name} orders-api: replicas and restarts (max; 0 replicas = pilot light)",
+              "gridSettings": {
+                "rowLimit": 10000
+              }
+            },
+            "name": "inregion-replicas-dr",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "alertsmanagementresources\n| where type =~ 'microsoft.alertsmanagement/alerts'\n| extend e = properties.essentials\n| extend Rule = tostring(split(tostring(e.alertRule), '/')[-1]), Severity = tostring(e.severity), Condition = tostring(e.monitorCondition), State = tostring(e.alertState), Fired = todatetime(e.startDateTime), Resolved = todatetime(e.monitorConditionResolvedDateTime)\n| where Rule startswith '${app_alert_prefix}'\n| where Fired {TimeRange}\n| extend Region = case(Rule endswith '-${primary_short}', '${primary_region_name}', Rule endswith '-${dr_short}', '${dr_region_name}', '-')\n| extend Scenario = case(Rule has 'orders-5xx', 'S06 bad release', Rule has 'orders-latency', 'S07 latency', Rule has 'orders-throttled', 'S08 throttling', Rule has 'orders-replicas' or Rule has 'orders-restarts', 'S09 resilience', '-')\n| extend DurationMin = round(datetime_diff('second', coalesce(Resolved, now()), Fired) / 60.0, 1)\n| project Fired, Resolved, DurationMin, Rule, Region, Scenario, Severity, Condition, State\n| order by Fired desc",
+              "size": 0,
+              "title": "app-lab-* alerts (Azure Resource Graph, last 30 days, filtered to the time range)",
+              "queryType": 1,
+              "resourceType": "microsoft.resources/tenants",
+              "crossComponentResources": [
+                "/subscriptions/${subscription_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No app-lab-* alerts in the selected time range.",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Condition",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Fired",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Resolved",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "Region",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "${primary_region_name}",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "${dr_region_name}",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "Severity",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Sev2",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Sev3",
+                          "representation": "yellow",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "inregion-alerts"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "resources\n| where resourceGroup in~ ('${rg_primary}', '${rg_dr}')\n| where type in~ ('microsoft.app/managedenvironments', 'microsoft.app/containerapps', 'microsoft.apimanagement/service', 'microsoft.network/applicationgateways', 'microsoft.network/publicipaddresses')\n| extend Region = iff(resourceGroup =~ '${rg_primary}', '${primary_region_name}', '${dr_region_name}')\n| extend ZoneCount = array_length(zones), MinReplicas = toint(coalesce(properties.template.scale.minReplicas, 0))\n| extend Component = case(type =~ 'microsoft.app/managedenvironments', 'Container Apps environment', type =~ 'microsoft.app/containerapps', 'Container App', type =~ 'microsoft.apimanagement/service', 'API Management', type =~ 'microsoft.network/applicationgateways', 'Application Gateway', 'Public IP')\n| extend Sku = case(type =~ 'microsoft.apimanagement/service', strcat(tostring(sku.name), ' x', tostring(sku.capacity)), type =~ 'microsoft.network/applicationgateways', tostring(properties.sku.name), type =~ 'microsoft.app/containerapps', strcat('replicas ', MinReplicas, '..', tostring(properties.template.scale.maxReplicas)), type =~ 'microsoft.network/publicipaddresses', tostring(sku.name), 'Consumption')\n| extend Posture = case(type =~ 'microsoft.app/managedenvironments', iff(tobool(properties.zoneRedundant), 'zone-redundant', 'not zone-redundant (zoneRedundant = false): no zone guarantee'), type =~ 'microsoft.app/containerapps', iff(MinReplicas >= 2, 'min >= 2 replicas: spread across zones if the environment is zone-redundant', strcat('min ', MinReplicas, ' replica(s): no zone spread')), ZoneCount > 1, strcat('zone-redundant (zones ', strcat_array(zones, ', '), ')'), ZoneCount == 1, strcat('zonal (zone ', tostring(zones[0]), ' only)'), type in~ ('microsoft.network/applicationgateways', 'microsoft.network/publicipaddresses'), 'zone-redundant (platform default: no zones pinned)', 'no zones: regional, no zone guarantee')\n| extend ZoneSafe = iff(Posture startswith 'zone-redundant' or Posture startswith 'min >= 2', 'yes', 'no')\n| project Region, Component, Name = name, Sku, ZoneSafe, Posture, ResourceGroup = resourceGroup\n| order by Region asc, Component asc",
+              "size": 0,
+              "title": "Zone posture per region (S09: live from Azure Resource Graph)",
+              "queryType": 1,
+              "resourceType": "microsoft.resources/tenants",
+              "crossComponentResources": [
+                "/subscriptions/${subscription_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No matching resources.",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Region",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "${primary_region_name}",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "${dr_region_name}",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "ZoneSafe",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "yes",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "inregion-zones"
+          }
+        ]
+      },
+      "name": "grp-inregion"
+    },
+    {
       "type": 1,
       "content": {
         "json": "---\nGenerated by Terraform (`infra/terraform/workbook.tf`, content `infra/terraform/files/workbook.json`). Edits made in the\nportal are overwritten by the next `terraform apply`: change the JSON template instead."

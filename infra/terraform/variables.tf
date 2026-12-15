@@ -106,6 +106,12 @@ variable "probe_interval_seconds" {
   default     = 30
 }
 
+variable "zone_redundant" {
+  description = "Make the regional Container Apps environments zone-redundant. Toggling it RECREATES them (create-time only). App Gateway v2 and its Standard public IP are already zone-redundant by platform default (no zones pinned). APIM zone redundancy needs the Premium tier and is not covered. See docs/scenarios/09-zone-resilience-review.md."
+  type        = bool
+  default     = false
+}
+
 variable "deploy_internet_ingress" {
   description = "Internet path: Azure Front Door (global) -> Application Gateway per region -> internal APIM."
   type        = bool

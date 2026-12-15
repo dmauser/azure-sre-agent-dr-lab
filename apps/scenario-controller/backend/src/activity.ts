@@ -112,7 +112,9 @@ export const is = {
   origin: (c: Change) => /origins\/write/i.test(c.operation) && c.resource === config.afdPrimaryOrigin,
   drApp: (c: Change) =>
     /containerapps\/write/i.test(c.operation) && c.resourceGroup.toLowerCase() === config.rgDr.toLowerCase(),
-  runCommand: (c: Change) => /runcommand\/action/i.test(c.operation) && c.resource.toLowerCase() === config.onpremVm.toLowerCase(),
+  // The controller's own run commands start/stop the S06-S08 load generator; they are not a smoke test.
+  runCommand: (c: Change) =>
+    /runcommand\/action/i.test(c.operation) && c.resource.toLowerCase() === config.onpremVm.toLowerCase() && c.actorKind !== 'controller',
   faultRemoval: (c: Change) =>
     /securityrules\/delete|virtualnetworkpeerings\/write|experiments\/cancel/i.test(c.operation),
   ok: (c: Change) => /succeeded|accepted/i.test(c.status),

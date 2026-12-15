@@ -27,7 +27,9 @@ resource "azurerm_public_ip" "agw" {
   allocation_method   = "Static"
   sku                 = "Standard"
   domain_name_label   = "agw-${var.prefix}-${each.value.short}-${local.s}"
-  tags                = local.common_tags
+  # No zones pinned: Standard public IPs in AZ regions are zone-redundant by platform default.
+  zones = []
+  tags  = local.common_tags
 
   # Some tenants stamp FirstPartyUsage ip_tags via policy; ignoring avoids a forced replacement.
   lifecycle {
@@ -61,7 +63,9 @@ resource "azurerm_application_gateway" "region" {
   location            = each.value.location
   resource_group_name = azurerm_resource_group.region[each.key].name
   firewall_policy_id  = var.agw_sku == "WAF_v2" ? azurerm_web_application_firewall_policy.agw[each.key].id : null
-  tags                = merge(local.common_tags, { regionRole = each.value.role })
+  # No zones pinned: v2 gateways are zone-redundant by platform default (Microsoft recommends omitting the list).
+  zones = []
+  tags  = merge(local.common_tags, { regionRole = each.value.role })
 
   sku {
     name = var.agw_sku

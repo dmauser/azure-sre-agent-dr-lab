@@ -56,6 +56,8 @@ export interface AlertItem {
   state: string;
   firedAt: string;
   resolvedAt?: string;
+  /** Alert rule name (last segment of essentials.alertRule). */
+  rule?: string;
 }
 
 export interface Faults {

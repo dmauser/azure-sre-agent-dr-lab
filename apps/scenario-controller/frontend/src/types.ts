@@ -191,4 +191,75 @@ export interface ScenarioInfo {
   story: string;
   expected: string;
   severity: 'major' | 'medium' | 'minor';
+  group: 'failover' | 'in-region';
+  owner: string;
+  alert?: string;
+  agentAction?: string;
+  drStance?: string;
+  prompt?: string;
+  noFault: boolean;
+}
+/** GET /api/inregion - live monitor for the in-region scenarios (S06-S08). */
+export type InRegionRegion = 'primary' | 'dr';
+export type AlertKind = '5xx' | 'latency' | 'throttled' | 'restarts' | 'replicas';
+
+export interface RuleStatus {
+  name: string;
+  kind: AlertKind;
+  region: InRegionRegion;
+  signal: 'log' | 'metric';
+  severity?: string;
+  enabled?: boolean;
+  status: 'fired' | 'resolved' | 'quiet' | 'missing';
+  alertState?: string;
+  firedAt?: string;
+  resolvedAt?: string;
+}
+
+export interface GatewayHealth {
+  calls: number;
+  getOrderCalls: number;
+  getOrder5xx: number;
+  getOrder5xxPct: number | null;
+  all5xxPct: number | null;
+  p95Ms: number | null;
+  p95BackendMs: number | null;
+  throttled429: number;
+  lastCallAt?: string;
+}
+
+export interface AppPosture {
+  latestRevision: string;
+  latestReady: string;
+  appVersion: string;
+  faults: Record<string, string>;
+}
+
+export interface ContainerMetrics {
+  replicas: number | null;
+  minReplicas: number | null;
+  restarts: number | null;
+}
+
+export interface InRegionStatus {
+  generatedAt: string;
+  windowMinutes: number;
+  metricWindowMinutes: number;
+  thresholds: { minCalls: number; errorPct: number; p95Ms: number; throttled: number; restarts: number; minReplicas: number };
+  rules: RuleStatus[];
+  gateway: Partial<Record<InRegionRegion, GatewayHealth>>;
+  apps: Partial<Record<InRegionRegion, AppPosture>>;
+  containers: Partial<Record<InRegionRegion, ContainerMetrics>>;
+  operationPolicy?: { operation: string; present: boolean; injectedThrottle: boolean };
+  errors: { source: string; message: string }[];
+}
+
+/** GET /api/zones - S09 zone posture. */
+export interface ZoneRow {
+  region: 'primary' | 'dr' | 'onprem';
+  component: string;
+  name: string;
+  sku: string;
+  zones: string;
+  survivesZoneLoss: 'yes' | 'no' | 'unknown';
 }

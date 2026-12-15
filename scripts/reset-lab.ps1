@@ -11,6 +11,7 @@
        - on-prem <-> primary peerings allow virtual network access
        - fault NSG rules removed (chaos-deny-apim-clients on the primary APIM NSG, s05-deny-frontdoor on the primary AGW NSG)
        - any running Chaos experiment cancelled
+       - no FAULT_* env vars on the primary orders-api (S06/S07) and the on-prem load generator stopped
 
 .EXAMPLE
   ./scripts/reset-lab.ps1
@@ -51,6 +52,8 @@ try {
         Write-Ok "DR APP_VERSION $dv -> $pv"
     } else { Write-Ok "DR APP_VERSION matches primary ($pv)" }
 } catch { $errors.Add("app version: $($_.Exception.Message)"); Write-Warn2 $_.Exception.Message }
+try { Reset-AcaFaults $o $app } catch { $errors.Add("faults: $($_.Exception.Message)"); Write-Warn2 $_.Exception.Message }
+try { Stop-VmLoad $o } catch { $errors.Add("load: $($_.Exception.Message)"); Write-Warn2 $_.Exception.Message }
 
 if (-not $SkipFailback) {
     Write-Step 'Failback'

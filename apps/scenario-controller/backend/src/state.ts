@@ -76,6 +76,9 @@ interface ContainerAppResource {
     provisioningState: string;
     runningStatus?: string;
     latestReadyRevisionName?: string;
+    latestRevisionName?: string;
+    managedEnvironmentId?: string;
+    environmentId?: string;
     template: {
       containers: { name: string; env?: { name: string; value?: string; secretRef?: string }[] }[];
       scale?: { minReplicas?: number; maxReplicas?: number };
@@ -263,8 +266,8 @@ interface AlertResource {
   };
 }
 
-/** Fired dr-lab-* alerts in the last day. Alerts on log/metric rules live with the target resource (rg-global). */
-export async function readAlerts(): Promise<AlertItem[]> {
+/** Fired alerts in the last day whose name or rule starts with `prefix` (dr-lab-* by default). Alerts on log/metric rules live with the target resource (rg-global). */
+export async function readAlerts(prefix = config.drAlertPrefix): Promise<AlertItem[]> {
   const groups = [...new Set([config.rgGlobal, config.rgPrimary, config.rgDr])];
   const all: AlertItem[] = [];
   for (const rg of groups) {
@@ -275,7 +278,7 @@ export async function readAlerts(): Promise<AlertItem[]> {
     for (const a of list) {
       const e = a.properties.essentials;
       const rule = (e.alertRule ?? '').split('/').pop() ?? '';
-      if (!a.name.startsWith('dr-lab-') && !rule.startsWith('dr-lab-')) continue;
+      if (!a.name.startsWith(prefix) && !rule.startsWith(prefix)) continue;
       all.push({
         id: a.id,
         name: a.name,
@@ -284,6 +287,7 @@ export async function readAlerts(): Promise<AlertItem[]> {
         state: e.alertState,
         firedAt: toIso(e.startDateTime) ?? e.startDateTime,
         resolvedAt: toIso(e.monitorConditionResolvedDateTime),
+        rule: rule || undefined,
       });
     }
   }

@@ -154,7 +154,7 @@ distribute the **root**, so renewals are transparent. The DR readiness task warn
 | `sre-dr-cus` (+ remediation) | Update the `api` A record; scale the DR Container App; change the DR APIM SKU; enable/disable Front Door origins | Delete DNS records/zones/links (instructions), NSGs, peerings, App Gateways, primary resources |
 | `sre-ops-eus2` (+ remediation) | Scale/update the primary and DR Container Apps; DNS record update; DR APIM | Front Door, network |
 | Scenario scripts | Add/remove the named fault NSG rules; toggle on-prem↔primary peerings; ingest simulated rows; change DR `APP_VERSION`; call the HTTP trigger | Anything outside the lab RGs |
-| Scenario Controller | The same writes as the scenario scripts (fault NSG rules, peerings, Chaos start/cancel, DNS `api` record, Front Door origins, DR Container App) through a custom role assigned only on those resources; ingest simulated rows; fire the HTTP trigger | APIM (no SKU promotion), Key Vault, agent configuration, anything outside the lab resources |
+| Scenario Controller | The same writes as the scenario scripts (fault NSG rules, peerings, Chaos start/cancel, DNS `api` record, Front Door origins, DR and primary orders-api, primary APIM `getOrder` operation policy, on-prem VM run command for the load generator) through a custom role assigned only on those resources; ingest simulated rows; fire the HTTP trigger | APIM SKU/scale/settings (only operation policies on the primary APIM), Key Vault, agent configuration, anything outside the lab resources |
 | `destroy-lab.ps1` | Delete the 4 lab RGs and `rg-<prefix>-control-cus`, the Entra apps and the controller custom role, purge soft-deleted Key Vault/APIM | Other resources (it matches the lab prefix/suffix only) |
 
 Every Azure write the agents make shows up in the Activity Log under their managed identity.
@@ -171,7 +171,8 @@ is the only way in and its identity can do no more than the scenario scripts.
 | Authentication | Container Apps built-in auth (Easy Auth) with Microsoft Entra ID, `unauthenticatedClientAction = RedirectToLoginPage`. Unauthenticated `/` and `/api/*` return 302 to `login.microsoftonline.com`. Single-tenant app registration, v2 issuer, HTTPS only. |
 | Authorisation | Any user in the tenant by default. Set `controller_allowed_user_object_ids` to require app assignment and allow only listed users. |
 | Anonymous surface | `/healthz` only: health booleans, the names of failing sources and the probe mode; no lab data. |
-| Azure access | User-assigned identity, no secrets in the app. Reads are scoped to the lab RGs. Writes use the custom role `drlab-scenario-controller-<s>`, assigned only on the DNS zone, Front Door profile, DR Container App and its environment, the two primary NSGs, the primary and on-prem VNets, and the Chaos experiment. No subscription-scope role. |
+| Azure access | User-assigned identity, no secrets in the app. Reads are scoped to the lab RGs. Writes use the custom role `drlab-scenario-controller-<s>`, assigned only on the DNS zone, Front Door profile, DR and primary orders-api and their environments, the primary APIM (operation policies only), the on-prem VM (run command), the two primary NSGs, the primary and on-prem VNets, and the Chaos experiment. The only subscription-scope grant is the single-action, read-only custom role `drlab-scenario-controller-compute-ops-read-<s>` (`Microsoft.Compute/locations/operations/read`), which ARM requires to read the result of the asynchronous VM run command (S06–S08 load generator). The in-region monitor (`GET /api/inregion`) is read-only and needs **no extra role**: alert rules and alerts come from *Reader* on `rg-<prefix>-global`, `ApiManagementGatewayLogs` from *Log Analytics Reader* on the workspace, and the orders-api revisions and the `getOrder` policy from *Reader* and the existing custom-role read actions. |
+| State | The controller stores no scenario state. Resets derive the baseline from Azure (revision history, operation policy), so a restart cannot leave a fault behind or restore a stale value. |
 | Guard rails | Confirmation dialog on every action; one action at a time; manual failover/failback labelled as the fallback to the agents; failback refuses to run while East US 2 has active faults; no APIM SKU change from the UI. |
 | Audit | Every action is written to the container log (Log Analytics) with the signed-in user. Azure writes appear in the Activity Log under the controller identity, labelled *Scenario Controller* on its own timeline. |
 | Supply chain | Image built from this repository in the lab's own ACR (`az acr build`), pulled with the managed identity (no admin user). |
@@ -196,7 +197,7 @@ numbered items below give the detail.
 | H-2 | Failback | 10-min Front Door restore delay + runbook disables/enables `agw-eus2` | Same principle: failback is deliberate and coordinated across all paths |
 | L-1 | APIM NSG outbound | Default outbound rules | Explicit outbound rules when a deny-all or UDR to a firewall is used |
 | L-2 | APIM topology | Two standalone **Developer** instances (no SLA, 1 unit), optional promotion to Premium | Premium **multi-region**, or two warm standalone Premium instances with APIOps |
-| L-3 | Zones | None | Zone-redundant AGW, public IPs, APIM, Container Apps |
+| L-3 | Zones | AGW + public IPs zone-redundant by platform default; APIM and Container Apps not | Zone-redundant APIM (Premium) and Container Apps |
 | L-4 | WAF | None (App Gateway Standard_v2, Front Door Standard) | AGW WAF_v2 Prevention (DRS 2.1 + bot), Front Door Premium managed rules |
 | L-5 | Global RG / LAW | In Central US (the DR region) | Third region, or per-region workspaces with alerts in both |
 | L-6 | DNS cutover | TTL 30 s, one Linux client | Real RTO is minutes: OS/forwarder caches and pooled connections |
@@ -294,7 +295,8 @@ See [COST.md](COST.md#production-deltas) for the price of each option.
 
 ### L-3 · Zone redundancy
 
-App Gateway `zones = ["1","2","3"]` with `min_capacity ≥ 2`; zonal public IPs; APIM Premium `zones` with
+App Gateway v2: omit the zone list (zone-redundant by platform default) and set `min_capacity ≥ 2` for warm capacity;
+Standard public IPs: leave unpinned (zone-redundant by default — never pin to one zone); APIM Premium `zones` with
 `capacity ≥ 2`; Container Apps environment `zone_redundancy_enabled = true` (needs a /23 or larger subnet and must be
 set at creation); DNS Private Resolver is zone-resilient by default. Zones protect against datacentre loss — regional
 failover is for region loss; you need both.

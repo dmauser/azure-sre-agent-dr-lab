@@ -32,6 +32,7 @@ of its checks.
 | `RequestDisallowedByPolicy` | Subscription policy (tags, public IPs, regions) | Check the policy; the lab tags everything `CostControl/SecurityControl=Ignore` |
 | `Microsoft.App/agents` not registered / location not available | SRE Agent preview access | `-SkipSreAgents` or choose supported regions |
 | Provider registration pending | First use of `Microsoft.Chaos` / `Microsoft.Cdn` | Wait 2–5 minutes, re-run |
+| `terraform plan` fails on `azuread_*` resources with Graph `401` / `TokenCreatedWithOutdatedPolicies` | Continuous Access Evaluation (CAE) challenge: the cached Azure CLI token was issued before a policy change and Microsoft Graph rejects it | Run an interactive `az login --tenant <tenant>` again, then re-run. Stopgap for a change that does not touch Entra objects: a targeted plan/apply, e.g. `terraform apply '-target=azurerm_container_app.orders'` (quote the `-target` argument in PowerShell); run a full plan afterwards |
 
 ### Deployment finishes but validate fails
 
@@ -153,6 +154,13 @@ that the revision restarted.
 | `dr-lab-service-health-eastus2` | A `SimulatedServiceHealth_CL` row with status Active for eastus2 in the last 15 min |
 | `dr-lab-internet-origin-degraded` | `OriginHealthPercentage` < 90 over 5 min |
 | `dr-lab-probe-telemetry-missing` | Fires when `ApiProbe_CL` has < 1 row in 10 min (every 5 min). If it fires, fix the probe first (section above) — the API alerts above cannot fire without probe rows |
+| `app-lab-orders-5xx-<eus2\|cus>` | ≥ 20 gateway requests **and** ≥ 10 5xx **and** ≥ 5 % 5xx in the last 10 min (`ApiManagementGatewayLogs`); evaluates every 5 min → 5–12 min including log ingestion |
+| `app-lab-orders-latency-<eus2\|cus>` | ≥ 20 requests and p95 `TotalTime` > 1000 ms over 10 min |
+| `app-lab-orders-throttled-<eus2\|cus>` | ≥ 10 `429` responses over 10 min |
+
+The `app-lab-*` rules (S06–S08) need traffic: the probe alone (~1 call/min) never reaches 20 requests. Check that the
+load generator is running — `Show-InRegionStatus` in the scenario output, or on the VM `systemctl status lab-load` —
+and re-run the inject without `-NoLoad` if it is not.
 
 ### Diagnostic log tables are empty
 
@@ -186,6 +194,13 @@ If ingestion is fine but nothing fires, open the alert rule → *Preview* the qu
 4. The incident may have been merged into an open thread — check existing threads.
 5. Re-apply: `./scripts/configure-sre-agent.ps1 -Agent dr`.
 
+### `app-lab-*` alert fired but no investigation on the ops agent
+
+1. `sre-ops-eus2` → *Incident response plans* contains `app-lab-inregion`, enabled, title contains `app-lab-`.
+2. The DR agent is expected to ignore it: `dr-lab-regional` only matches `dr-lab-` titles.
+3. A second `app-lab-*` alert within the merge window joins the open thread instead of starting a new one.
+4. Re-apply: `./scripts/configure-sre-agent.ps1 -Agent ops` (filters come from `sre-agent/incident-filters.json`).
+
 ### HTTP trigger missing or failing
 
 - The configure script creates it best effort; if it printed portal steps, follow them
@@ -201,6 +216,7 @@ If ingestion is fine but nothing fires, open the alert rule → *Preview* the qu
 | Ops agent "cannot reach dr-agent" | Outgoing connection endpoint must be `sre_dr_agent_endpoint`; incoming connection on DR must list the ops principal |
 | 403 from DR agent | The ops principal lacks *SRE Agent Agent-to-Agent Caller* on `sre-dr-cus` |
 | DR thread sits on "Ask ops agent … (Running)" for 10+ min; posting returns 422 "agent is currently busy" | The A2A call hung (seen when the ops agent was busy with another thread). Run `./scripts/ask-agent.ps1 -ThreadId <id> -Cancel -Message 'The A2A call hung - continue without it.'` |
+| Ops `app-lab-*` incident thread stops after "List configured remote agents" (S06/S07 rehearsals: A2A `connection_unavailable`) | The investigator prompt now skips A2A when its own probes are green; re-run `configure-sre-agent.ps1 -Agent ops` if the agent still has the old prompt. Recover a stuck thread with `./scripts/ask-agent.ps1 -Agent ops -ThreadId <id> -Cancel -Message 'Do not call remote agents; continue with your own evidence.'` |
 | During S05 | Expected — the ops agent is treated as unavailable |
 
 ### Agent read commands fail
@@ -253,6 +269,35 @@ enabled. Use `./scenarios/s01-apim-region-outage/inject.ps1 -UseScript` (same NS
 - NSG rule propagation: 30–60 s.
 - Peering re-enable (S05): 1–2 min.
 - Probe/alerts lag 2–5 min; alerts auto-resolve after the condition clears.
+- In-region scenarios (S06–S08): the Container App restarts on a new revision (≈ 1 min); `app-lab-*` alerts
+  auto-mitigate one or two 5-minute evaluations after the 10-minute window no longer contains faulty requests.
+
+### S08 reset fails with `412` / `PreconditionFailed` on the APIM policy
+
+Deleting an operation-level APIM policy through ARM requires an `If-Match` header. `reset.ps1` sends `If-Match: *`;
+when removing the policy by hand do the same:
+
+```powershell
+az rest --method delete --headers "If-Match=*" `
+  --url "<apim-id>/apis/orders-api/operations/getOrder/policies/policy?api-version=2022-08-01"
+```
+
+A `404` on delete means the policy is already gone — the reset is idempotent.
+
+### `UnicodeEncodeError` / "Unexpected UTF-8 BOM" from `az rest` on APIM policies
+
+On Windows, `az rest` can crash while *printing* an API Management policy response (`'charmap' codec can't encode
+character '\ufeff'`) even though the request succeeded. The lab's `Invoke-AzRest` helper detects this and repeats the
+(idempotent) call with `Invoke-WebRequest` and an ARM token, so the scenario scripts are unaffected. By hand, use
+`Invoke-RestMethod` with `az account get-access-token`, or check the result in the portal.
+
+### `Conflict` / "Run command is already in progress" on the VM
+
+A VM accepts only **one run-command at a time**. The scenario scripts (load generator start/stop, S09 `-Send`,
+failover/failback checks, `call-api.ps1`) and the Scenario Controller all use run-command on the probe VM, so they
+can collide. `Invoke-VmRunCommand` retries up to 5 times, 20 s apart, on `Conflict` / "in progress"; let it finish
+rather than re-running the script. If it still fails, wait for
+the other operation (for example a controller action) to complete and retry.
 
 ## Scenario Controller
 

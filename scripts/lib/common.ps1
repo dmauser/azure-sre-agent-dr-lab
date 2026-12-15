@@ -113,20 +113,52 @@ function Invoke-AzRest {
         [Parameter(Mandatory)][string]$Url,
         [object]$Body,
         [string[]]$UrlParameters,
+        [string[]]$Headers,
         [switch]$AllowFail
     )
     if ($Url -notmatch '^https://') { $Url = "https://management.azure.com$Url" }
     $azArgs = @('rest', '--method', $Method, '--url', $Url)
     if ($UrlParameters) { $azArgs += '--url-parameters'; $azArgs += $UrlParameters }
+    $hdrs = @($Headers | Where-Object { $_ })
     $file = $null
     try {
         if ($null -ne $Body) {
             $file = New-LabTempFile '.json'
             ($Body | ConvertTo-Json -Depth 20 -Compress) | Set-Content -Path $file -Encoding utf8NoBOM -WhatIf:$false -Confirm:$false
-            $azArgs += @('--body', "@$file", '--headers', 'Content-Type=application/json')
+            $azArgs += @('--body', "@$file")
+            $hdrs = @('Content-Type=application/json') + $hdrs
         }
-        return Invoke-Az $azArgs -AllowFail:$AllowFail
+        if ($hdrs.Count) { $azArgs += '--headers'; $azArgs += $hdrs }
+        $script:LastAzError = $null
+        $result = Invoke-Az $azArgs -AllowFail
+        if ($null -eq $script:LastAzError) { return $result }
+        # az rest on Windows crashes while decoding some API Management responses (UnicodeEncodeError on U+FEFF /
+        # "Unexpected UTF-8 BOM") even though the request itself succeeded - repeat it natively (all calls are idempotent).
+        if ($script:LastAzError -match 'UTF-8 BOM|\\ufeff|charmap') {
+            return Invoke-ArmRestNative -Method $Method -Url $Url -BodyFile $file -Headers $hdrs -UrlParameters $UrlParameters -AllowFail:$AllowFail
+        }
+        if ($AllowFail) { return $null }
+        throw "az $($azArgs -join ' ') failed:`n$script:LastAzError"
     } finally { if ($file) { Remove-Item $file -Force -ErrorAction SilentlyContinue -WhatIf:$false -Confirm:$false } }
+}
+
+function Invoke-ArmRestNative {
+    param([string]$Method, [string]$Url, [string]$BodyFile, [string[]]$Headers, [string[]]$UrlParameters, [switch]$AllowFail)
+    $token = Get-AzAccessToken 'https://management.azure.com/'
+    $h = @{ Authorization = "Bearer $token" }
+    foreach ($kv in $Headers) { $k, $v = $kv -split '=', 2; $h[$k] = $v }
+    if ($UrlParameters) { $Url += ($(if ($Url.Contains('?')) { '&' } else { '?' }) + ($UrlParameters -join '&')) }
+    $req = @{ Uri = $Url; Method = $Method; Headers = $h; SkipHttpErrorCheck = $true }
+    if ($BodyFile) { $req.Body = [System.IO.File]::ReadAllBytes($BodyFile) }
+    $r = Invoke-WebRequest @req
+    if ($r.StatusCode -ge 400) {
+        $script:LastAzError = "HTTP $($r.StatusCode) $Method $Url`n$($r.Content)"
+        if ($AllowFail) { return $null }
+        throw $script:LastAzError
+    }
+    $text = "$($r.Content)".Trim([char]0xFEFF).Trim()
+    if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+    return $text | ConvertFrom-Json -AsHashtable
 }
 
 function Get-AzAccessToken([Parameter(Mandatory)][string]$Resource) {

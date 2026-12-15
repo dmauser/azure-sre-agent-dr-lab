@@ -1,4 +1,4 @@
-import type { ActionRecord, ScenarioInfo, Snapshot } from './types';
+import type { ActionRecord, InRegionStatus, ScenarioInfo, Snapshot, ZoneRow } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -33,4 +33,6 @@ export const api = {
   action: (id: string) => request<ActionRecord>(`/actions/${encodeURIComponent(id)}`),
   scenario: (id: string, verb: ScenarioVerb) => post<ActionRecord>(`/scenarios/${encodeURIComponent(id)}/${verb}`),
   manual: (kind: ManualKind) => post<ActionRecord>(`/manual/${kind}`),
+  inregion: () => request<InRegionStatus>('/inregion'),
+  zones: (refresh = false) => request<ZoneRow[]>(`/zones${refresh ? '?refresh=1' : ''}`),
 };

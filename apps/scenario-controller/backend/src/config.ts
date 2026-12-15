@@ -79,6 +79,10 @@ export const config = {
   agwPrimaryNsg: setting('AGW_PRIMARY_NSG', 'agw_primary_nsg'),
 
   appName: setting('ACA_APP_NAME', 'aca_app_name', 'orders-api'),
+  apimApiId: setting('APIM_API_ID', undefined, 'orders-api'),
+  apimThrottledOperation: setting('APIM_THROTTLED_OPERATION', undefined, 'getOrder'),
+  appAlertPrefix: 'app-lab-',
+  drAlertPrefix: 'dr-lab-',
 
   afdProfile: setting('AFD_PROFILE', 'frontdoor_profile_name'),
   afdOriginGroup: setting('AFD_ORIGIN_GROUP', 'frontdoor_origin_group_name', 'og-apim'),
@@ -136,6 +140,7 @@ export const config = {
     activity: '2015-04-01',
     metrics: '2023-10-01',
     workbooks: '2022-04-01',
+    compute: '2024-07-01',
   },
 };
 

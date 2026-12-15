@@ -17,6 +17,7 @@ resource "azurerm_container_app_environment" "region" {
   infrastructure_subnet_id           = azurerm_subnet.aca[each.key].id
   infrastructure_resource_group_name = "rg-${var.prefix}-${each.key}-${each.value.short}-aca-infra"
   internal_load_balancer_enabled     = true
+  zone_redundancy_enabled            = var.zone_redundant
   tags                               = local.common_tags
 
   workload_profile {

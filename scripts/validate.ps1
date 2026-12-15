@@ -10,7 +10,8 @@
     - on-prem VM: api-probe.timer active, internal call 200 (x-apim-region), anonymous call 401
     - ApiProbe_CL has rows from the last 10 minutes
     - internet path through Front Door: 200 with token, 401 anonymous (unless internet ingress is off)
-    - dr-lab-* alert rules exist, Chaos experiment exists (if enabled), SRE agents exist (if deployed)
+    - dr-lab-* and app-lab-* alert rules exist, Chaos experiment exists (if enabled), SRE agents exist (if deployed)
+    - no in-region fault left behind: no FAULT_* env vars on either orders-api, no operation-level getOrder policy
     - the "DR Lab - Regional Failover" Azure Monitor workbook exists and has content
     - Scenario Controller (if deployed): /healthz ok with no failing sources, / redirects to Entra sign-in
 
@@ -65,6 +66,16 @@ foreach ($rgKey in 'rg_primary', 'rg_dr') {
         $a = Get-AcaStatus $rg $app
         New-CheckResult ($a.prov -eq 'Succeeded') "$($a.prov), $($a.running), min=$($a.min) max=$($a.max)"
     }
+    Test-Check "No fault injection on $rg/$app" {
+        $envs = @(Invoke-Az @('containerapp', 'show', '-g', $rg, '-n', $app, '--query', 'properties.template.containers[0].env'))
+        $faults = @($envs | Where-Object { ([string]$_['name']).StartsWith('FAULT_') } | ForEach-Object { "$($_['name'])=$($_['value'])" })
+        $ver = @($envs | Where-Object { $_['name'] -eq 'APP_VERSION' } | ForEach-Object { $_['value'] }) -join ''
+        New-CheckResult (-not $faults.Count) "APP_VERSION=$ver$(if ($faults.Count) { "; faults: $($faults -join ', ')" })"
+    }
+}
+Test-Check 'No out-of-band getOrder policy (S08)' {
+    $p = Invoke-AzRest -Method get -Url "/subscriptions/$(Get-LabSubscriptionId)/resourceGroups/$($o['rg_primary'])/providers/Microsoft.ApiManagement/service/$($o['apim_primary_name'])/apis/orders-api/operations/getOrder/policies/policy?api-version=2022-08-01" -AllowFail
+    New-CheckResult (-not $p) $(if ($p) { 'operation-level policy present - run scenarios/s08-apim-throttling/reset.ps1' } else { 'none (baseline)' })
 }
 
 Write-Step 'Private DNS'
@@ -127,7 +138,13 @@ Test-Check 'dr-lab-* alert rules' {
     $names += @(Invoke-Az @('monitor', 'metrics', 'alert', 'list', '-g', $o['rg_global'], '--query', '[].name') -AllowFail)
     $names += @(Invoke-Az @('monitor', 'activity-log', 'alert', 'list', '-g', $o['rg_global'], '--query', '[].name') -AllowFail)
     $lab = @($names | Where-Object { $_ -like 'dr-lab-*' })
+    $script:alertNames = $names
     New-CheckResult ($lab.Count -gt 0) "$($lab.Count): $($lab -join ', ')"
+}
+Test-Check 'app-lab-* in-region alert rules' {
+    # 6 log-search rules (5xx/latency/429 x 2 regions) + 3 Container Apps metric rules (restarts x 2, replicas primary)
+    $app = @($script:alertNames | Where-Object { $_ -like 'app-lab-*' })
+    New-CheckResult ($app.Count -ge 9) "$($app.Count): $($app -join ', ')"
 }
 if ($o['chaos_experiment_id']) {
     Test-Check 'Chaos experiment' {
