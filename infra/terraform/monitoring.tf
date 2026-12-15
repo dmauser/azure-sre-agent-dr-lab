@@ -38,6 +38,9 @@ locals {
       { name = "ResolvedIp", type = "string" },
       { name = "Source", type = "string" },
       { name = "Error", type = "string" },
+      # Client-app probe only (S10): failing stage (keyvault|token|api|ok) and days until the vault secret expires.
+      { name = "AuthStage", type = "string" },
+      { name = "SecretExpiresInDays", type = "int" },
     ]
     SimulatedServiceHealth_CL = [
       { name = "TimeGenerated", type = "datetime" },
@@ -344,6 +347,68 @@ resource "azurerm_monitor_metric_alert" "inregion_aca" {
     operator         = each.value.operator
     threshold        = each.value.threshold
   }
+}
+
+# Application identity (S10), also owned by the ops agent. Signal: the client-app probe
+# (files/client-probe.sh) that runs the orders-client app registration end to end on every
+# interval. Identity is tenant-global - both regional gateways validate the same tokens - so
+# these are never failover triggers (the dr-lab-api-unreachable-* alerts only look at the
+# internal/internet targets, which use the VM's managed identity, and stay green).
+locals {
+  identity_alerts = {
+    "client-auth-failures" = {
+      severity    = 2
+      frequency   = "PT1M"
+      window      = "PT5M"
+      description = "The orders-client app registration cannot call the Orders API: at least half of the client-app probe runs in 5 minutes failed. AuthStage shows where: keyvault (secret unreadable), token (Entra rejected the client - e.g. AADSTS7000215 invalid secret, AADSTS7000222 expired secret) or api (token accepted by Entra but rejected by API Management validate-jwt, e.g. Orders.Read role removed). Identity is global: the DR region would fail identically, so never fail over - fix the credential (roll back the bad Key Vault version or rotate the secret) or the role assignment."
+      query       = <<-KQL
+        ApiProbe_CL
+        | where Target == "client-app"
+        | summarize Total = count(), Failures = countif(Status != 200), Stage = take_anyif(AuthStage, Status != 200), Error = take_anyif(Error, Status != 200)
+        | where Total > 0 and todouble(Failures) / Total >= 0.5
+      KQL
+    }
+    "client-secret-expiring" = {
+      severity    = 3
+      frequency   = "PT5M"
+      window      = "PT15M"
+      description = "The orders-client secret in Key Vault (orders-client-secret) expires in 14 days or less. Rotate it before it expires: add a new credential to the app registration, write it as a new Key Vault version, then remove the old credential. Not a failover trigger."
+      query       = <<-KQL
+        ApiProbe_CL
+        | where Target == "client-app" and SecretExpiresInDays >= 0
+        | summarize DaysLeft = min(SecretExpiresInDays)
+        | where DaysLeft <= 14
+      KQL
+    }
+  }
+}
+
+resource "azurerm_monitor_scheduled_query_rules_alert_v2" "identity" {
+  for_each                = local.identity_alerts
+  name                    = "${local.app_alert_prefix}${each.key}"
+  display_name            = "${local.app_alert_prefix}${each.key}"
+  description             = "[global] ${each.value.description}"
+  location                = azurerm_resource_group.global.location
+  resource_group_name     = azurerm_resource_group.global.name
+  scopes                  = [azurerm_log_analytics_workspace.lab.id]
+  severity                = each.value.severity
+  evaluation_frequency    = each.value.frequency
+  window_duration         = each.value.window
+  auto_mitigation_enabled = true
+  tags                    = merge(local.common_tags, { owner = "sre-ops", regionRole = "global" })
+
+  criteria {
+    query                   = each.value.query
+    time_aggregation_method = "Count"
+    operator                = "GreaterThan"
+    threshold               = 0
+    failing_periods {
+      minimum_failing_periods_to_trigger_alert = 1
+      number_of_evaluation_periods             = 1
+    }
+  }
+
+  depends_on = [azapi_resource.table]
 }
 
 # The real thing: Azure Service Health incidents for the lab's regions.

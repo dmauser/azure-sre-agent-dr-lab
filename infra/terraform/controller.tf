@@ -105,6 +105,9 @@ locals {
     PEERING_ONPREM_TO_PRIMARY   = azurerm_virtual_network_peering.onprem_to_region["primary"].name
     PEERING_PRIMARY_TO_ONPREM   = azurerm_virtual_network_peering.region_to_onprem["primary"].name
     API_AUDIENCE                = "api://${azuread_application.api.client_id}"
+    KEY_VAULT_NAME              = azurerm_key_vault.lab.name
+    CLIENT_SECRET_NAME          = azurerm_key_vault_secret.orders_client.name
+    CLIENT_APP_ID               = azuread_application.client.client_id
     SRE_DR_AGENT_NAME           = var.deploy_sre_agents ? azapi_resource.sre_agent["dr"].name : ""
     SRE_OPS_AGENT_NAME          = var.deploy_sre_agents ? azapi_resource.sre_agent["ops"].name : ""
     SRE_DR_ENDPOINT             = var.deploy_sre_agents ? azapi_resource.sre_agent["dr"].output.properties.agentEndpoint : ""
@@ -446,3 +449,13 @@ output "controller_rg" { value = local.controller_enabled ? azurerm_resource_gro
 output "controller_acr_name" { value = local.controller_enabled ? azurerm_container_registry.controller[0].name : "" }
 output "controller_principal_id" { value = local.controller_enabled ? azurerm_user_assigned_identity.controller[0].principal_id : "" }
 output "controller_auth_client_id" { value = local.controller_enabled ? azuread_application.controller[0].client_id : "" }
+
+# S10 (app registration failure): inject writes a bad/expiring version of the orders-client
+# secret, reset re-writes the last good version. Data plane on that ONE secret only.
+resource "azurerm_role_assignment" "controller_kv_client_secret" {
+  count                = local.controller_enabled ? 1 : 0
+  scope                = "${azurerm_key_vault.lab.id}/secrets/${azurerm_key_vault_secret.orders_client.name}"
+  role_definition_name = "Key Vault Secrets Officer"
+  principal_id         = azurerm_user_assigned_identity.controller[0].principal_id
+  principal_type       = "ServicePrincipal"
+}

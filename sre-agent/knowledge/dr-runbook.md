@@ -26,6 +26,7 @@ Front Door → Application Gateway for internet clients.
 | ≥50% failing 5 min, East US 2 | Service Health incident East US 2 **or** origin `agw-eus2` unhealthy **or** ops agent unreachable | **Fail over internal path** | Incident commander |
 | ≥50% failing 5 min | None (gateway healthy, 5xx from backend) | Application incident, **no failover** — ops team | Ops on-call |
 | 401/403 | any | Identity incident, **no failover** | Identity team |
+| Healthy; `client-app` probe failing (`app-lab-client-auth-failures`, `AuthStage` keyvault/token/api 401) | — | Global app-identity incident, **no failover**; DR agent stays out — ops agent rolls back the Key Vault secret version or rotates the credential | Ops on-call / identity team |
 | Healthy | Service Health **advisory** East US 2 | **Prepare**: readiness check, warm DR (min replicas 1), stand by | DR on-call |
 | Healthy, internet briefly failed and now served by Central US | Origin `agw-eus2` unhealthy | Verify automatic failover; check whether the internal path is affected | — |
 | P1 major incident (ITSM) naming the Orders API / East US 2 | — | DR agent assesses within 5 minutes; follow the rows above | Incident commander |

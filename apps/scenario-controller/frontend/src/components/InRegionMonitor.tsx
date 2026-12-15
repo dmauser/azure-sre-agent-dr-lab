@@ -1,14 +1,16 @@
 /**
- * Live monitoring for the in-region scenarios (S06-S09), read-only:
+ * Live monitoring for the in-region scenarios (S06-S10), read-only:
  *   - InRegionMonitor: app-lab-* alert matrix, orders-api gateway health over the alert window,
  *     revision / FAULT_* env per region and the getOrder operation policy (GET /api/inregion, 30 s).
  *     plus Replicas / RestartCount metrics and their metric alerts.
+ *   - IdentitySignal: S10 global identity - client-app probe (fresh Entra token every run), the
+ *     app-lab-client-* alerts and the Key Vault versions of the orders-client secret (metadata only).
  *   - ScenarioSignals: the 2-4 signals that matter for one scenario card (S09: replicas and restarts).
  *   - ZonePosture: the S09 zone table (GET /api/zones, on demand).
  */
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api } from '../api';
-import type { AlertKind, GatewayHealth, InRegionRegion, InRegionStatus, RuleStatus, ZoneRow } from '../types';
+import type { AlertKind, GatewayHealth, IdentityAlertKind, IdentityStatus, InRegionRegion, InRegionStatus, RuleStatus, ZoneRow } from '../types';
 import { ago, cx } from '../util';
 
 export const INREGION_POLL_MS = 30_000;
@@ -50,9 +52,11 @@ export function useInRegionStatus(enabled: boolean): { status?: InRegionStatus; 
   return { status, error, refresh };
 }
 
-const ruleHealth = (r?: RuleStatus): Health => (!r ? 'idle' : r.status === 'fired' ? 'bad' : r.status === 'resolved' ? 'ok' : r.status === 'missing' ? 'warn' : 'idle');
+type RuleLike = Pick<RuleStatus, 'name' | 'severity' | 'enabled' | 'status' | 'alertState' | 'firedAt' | 'resolvedAt'>;
 
-function RulePill({ rule, notTracked }: { rule?: RuleStatus; notTracked?: string }) {
+const ruleHealth = (r?: RuleLike): Health => (!r ? 'idle' : r.status === 'fired' ? 'bad' : r.status === 'resolved' ? 'ok' : r.status === 'missing' ? 'warn' : 'idle');
+
+function RulePill({ rule, notTracked }: { rule?: RuleLike; notTracked?: string }) {
   if (!rule) return <span className="sig-pill health-idle" title={notTracked}>{notTracked ? 'not tracked' : 'n/a'}</span>;
   const text =
     rule.status === 'fired'
@@ -280,13 +284,118 @@ export function InRegionMonitor({ status, error, refresh }: { status?: InRegionS
           </table>
         </div>
       </div>
+      <IdentitySignal identity={status?.identity} />
     </section>
   );
 }
 
-/** Per-card live signals for S06-S08. */
+const IDENTITY_LABEL: Record<IdentityAlertKind, string> = {
+  'client-auth-failures': 'Client auth failures',
+  'client-secret-expiring': 'Client secret expiring',
+};
+const identityRule = (i: IdentityStatus | undefined, k: IdentityAlertKind) => i?.rules.find((r) => r.kind === k);
+
+function identityLevels(i: IdentityStatus | undefined) {
+  const p = i?.probe;
+  const t = i?.thresholds ?? { failurePct: 50, expiringDays: 14 };
+  const failPct = p?.okPct === null || p?.okPct === undefined ? null : 100 - p.okPct;
+  return {
+    rate: (failPct === null ? 'idle' : failPct >= t.failurePct ? 'bad' : failPct > 0 ? 'warn' : 'ok') as Health,
+    stage: (!p?.lastStage ? 'idle' : p.lastStage === 'ok' ? 'ok' : 'bad') as Health,
+    days: (p?.secretExpiresInDays === null || p?.secretExpiresInDays === undefined || p.secretExpiresInDays < 0
+      ? 'idle'
+      : p.secretExpiresInDays <= t.expiringDays
+        ? 'bad'
+        : p.secretExpiresInDays <= t.expiringDays * 2
+          ? 'warn'
+          : 'ok') as Health,
+  };
+}
+
+/** S10: global identity. Deliberately NOT per region - both APIM regions validate the same Entra tokens. */
+function IdentitySignal({ identity }: { identity?: IdentityStatus }) {
+  const p = identity?.probe;
+  const lv = identityLevels(identity);
+  const newest = identity?.secret?.versions[0];
+  return (
+    <div className="mon-identity">
+      <div className="mon-region-head">
+        <strong>Global identity · client-app probe</strong>
+        <span className="muted small">
+          orders-client app registration, fresh Entra token every run (Target=client-app) · not regional: a failure here is never a failover trigger
+        </span>
+      </div>
+      <div className="mon-metrics">
+        <Metric
+          label="Success"
+          value={fmtPct(p?.okPct)}
+          sub={p?.total ? `${p.ok}/${p.total} runs / ${p.windowMinutes} min · last ${ago(p.lastAt)}` : `no client-app runs in ${p?.windowMinutes ?? 10} min`}
+          health={lv.rate}
+        />
+        <Metric label="Last AuthStage" value={p?.lastStage || '–'} sub={p?.lastStatus ? `HTTP ${p.lastStatus}${p.apimRegion ? ` · ${p.apimRegion}` : ''}` : undefined} health={lv.stage} />
+        <Metric
+          label="Secret expires in"
+          value={p?.secretExpiresInDays === null || p?.secretExpiresInDays === undefined || p.secretExpiresInDays < 0 ? '–' : `${p.secretExpiresInDays} d`}
+          sub={`alert ≤ ${identity?.thresholds.expiringDays ?? 14} d`}
+          health={lv.days}
+        />
+        <div className="mon-metric health-idle mon-identity-alerts">
+          <span className="mon-metric-label">app-lab-client-* alerts</span>
+          {(Object.keys(IDENTITY_LABEL) as IdentityAlertKind[]).map((k) => (
+            <span key={k} className="small">
+              {IDENTITY_LABEL[k]} <RulePill rule={identityRule(identity, k)} />
+            </span>
+          ))}
+        </div>
+      </div>
+      {p?.lastError ? (
+        <p className="lvl-error small mono mon-identity-error" title={p.lastError}>
+          Last error: {p.lastError}
+        </p>
+      ) : null}
+      {newest ? (
+        <p className={cx('small', newest.injected ? 'lvl-error' : 'muted')}>
+          Key Vault {identity?.secret?.vault}/{identity?.secret?.name}: newest version <span className="mono">{newest.version.slice(0, 12)}</span> created {ago(newest.created)}
+          {newest.injected ? ' - INJECTED by S10 (lab-scenario=s10)' : ''}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** S10 card: Key Vault versions of the orders-client secret, newest first (metadata only, never values). */
+export function SecretVersions({ status }: { status?: InRegionStatus }) {
+  const secret = status?.identity?.secret;
+  if (!secret) return null;
+  return (
+    <table className="mon-table small">
+      <thead>
+        <tr>
+          <th>Version</th>
+          <th>Created</th>
+          <th>Expires</th>
+          <th>Injected</th>
+        </tr>
+      </thead>
+      <tbody>
+        {secret.versions.map((v) => (
+          <tr key={v.version} className={v.enabled ? undefined : 'muted'}>
+            <td className="mono" title={v.id}>
+              {v.version.slice(0, 8)}
+            </td>
+            <td>{ago(v.created)}</td>
+            <td className="mono">{v.expires ? v.expires.slice(0, 10) : 'never'}</td>
+            <td className={v.injected ? 'lvl-error' : 'lvl-ok'}>{v.injected ? 'yes (s10)' : 'no'}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** Per-card live signals for S06-S10. */
 export function ScenarioSignals({ id, status }: { id: string; status?: InRegionStatus }) {
-  if (!status || !['s06', 's07', 's08', 's09'].includes(id)) return null;
+  if (!status || !['s06', 's07', 's08', 's09', 's10'].includes(id)) return null;
   const t = status.thresholds;
   const g = status.gateway.primary;
   const lv = gatewayLevels(g, t);
@@ -323,6 +432,19 @@ export function ScenarioSignals({ id, status }: { id: string; status?: InRegionS
             'Policy',
             status.operationPolicy?.present ? (status.operationPolicy.injectedThrottle ? 'rate-limit 5 / 60 s on getOrder' : 'custom getOrder policy') : 'none on getOrder',
             status.operationPolicy?.present ? 'bad' : 'ok',
+          )}
+        </>
+      ) : null}
+      {id === 's10' ? (
+        <>
+          {row('Auth alert', <RulePill rule={identityRule(status.identity, 'client-auth-failures')} />)}
+          {row('Expiry alert', <RulePill rule={identityRule(status.identity, 'client-secret-expiring')} />)}
+          {row(
+            'Client app',
+            status.identity?.probe?.total
+              ? `${fmtPct(status.identity.probe.okPct)} ok · stage ${status.identity.probe.lastStage || '?'} · secret ${status.identity.probe.secretExpiresInDays ?? '?'} d`
+              : 'no client-app runs yet',
+            identityLevels(status.identity).stage,
           )}
         </>
       ) : null}

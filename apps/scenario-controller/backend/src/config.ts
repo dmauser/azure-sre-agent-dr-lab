@@ -110,6 +110,12 @@ export const config = {
 
   apiAudience: setting('API_AUDIENCE', 'api_audience'),
 
+  /** S10: the orders-client secret in Key Vault (data plane on that one secret: Key Vault Secrets Officer). */
+  keyVaultName: setting('KEY_VAULT_NAME', 'key_vault_name'),
+  clientSecretName: setting('CLIENT_SECRET_NAME', 'client_secret_kv_name', 'orders-client-secret'),
+  clientAppId: setting('CLIENT_APP_ID', 'client_app_id'),
+  keyVaultApiVersion: '7.4',
+
   sreDrAgentName: setting('SRE_DR_AGENT_NAME', 'sre_dr_agent_name', 'sre-dr-cus'),
   sreOpsAgentName: setting('SRE_OPS_AGENT_NAME', 'sre_ops_agent_name', 'sre-ops-eus2'),
   sreDrEndpoint: setting('SRE_DR_ENDPOINT', 'sre_dr_agent_endpoint'),

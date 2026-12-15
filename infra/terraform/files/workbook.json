@@ -89,7 +89,7 @@
             "type": 3,
             "content": {
               "version": "KqlItem/1.0",
-              "query": "ApiProbe_CL\n| summarize arg_max(TimeGenerated, *) by Target\n| extend State = case(Status != 200, 'FAILING', ApimRegion == '${primary_region_name}', '${primary_region_name} (primary)', ApimRegion == '${dr_region_name}', '${dr_region_name} (DR)', 'Unknown')\n| extend Path = iff(Target == 'internal', 'Internal: ${api_hostname} (private DNS)', 'Internet: Front Door > App Gateway')\n| extend Detail = strcat('HTTP ', Status, ' | backend ', coalesce(BackendRegion, '-'), iff(isnotempty(ResolvedIp), strcat(' | DNS ', ResolvedIp), ''), ' | ', LatencyMs, ' ms')\n| extend Updated = strcat('probe ', datetime_diff('second', now(), TimeGenerated), ' s ago, v', coalesce(AppVersion, '-'))\n| project Target, Path, State, Detail, Updated, Status, ApimRegion, BackendRegion, ResolvedIp, LatencyMs, LastProbe = TimeGenerated, Error\n| order by Target asc",
+              "query": "ApiProbe_CL\n| where Target in ('internal', 'internet')\n| summarize arg_max(TimeGenerated, *) by Target\n| extend State = case(Status != 200, 'FAILING', ApimRegion == '${primary_region_name}', '${primary_region_name} (primary)', ApimRegion == '${dr_region_name}', '${dr_region_name} (DR)', 'Unknown')\n| extend Path = iff(Target == 'internal', 'Internal: ${api_hostname} (private DNS)', 'Internet: Front Door > App Gateway')\n| extend Detail = strcat('HTTP ', Status, ' | backend ', coalesce(BackendRegion, '-'), iff(isnotempty(ResolvedIp), strcat(' | DNS ', ResolvedIp), ''), ' | ', LatencyMs, ' ms')\n| extend Updated = strcat('probe ', datetime_diff('second', now(), TimeGenerated), ' s ago, v', coalesce(AppVersion, '-'))\n| project Target, Path, State, Detail, Updated, Status, ApimRegion, BackendRegion, ResolvedIp, LatencyMs, LastProbe = TimeGenerated, Error\n| order by Target asc",
               "size": 4,
               "title": "Who is serving traffic now (latest probe per path)",
               "timeContextFromParameter": "TimeRange",
@@ -157,7 +157,7 @@
             "type": 3,
             "content": {
               "version": "KqlItem/1.0",
-              "query": "ApiProbe_CL\n| summarize Probes = count(), Ok = countif(Status == 200), P95 = percentile(iff(Status == 200, LatencyMs, int(null)), 95), Regions = make_set_if(ApimRegion, Status == 200) by Target\n| extend Availability = round(100.0 * Ok / Probes, 2), Failed = Probes - Ok, RegionsServed = strcat_array(Regions, ' + ')\n| extend Summary = strcat(Failed, ' failed of ', Probes, ' probes | p95 ', P95, ' ms')\n| project Target, Availability, Summary, RegionsServed, Probes, Failed, P95\n| order by Target asc",
+              "query": "ApiProbe_CL\n| where Target in ('internal', 'internet')\n| summarize Probes = count(), Ok = countif(Status == 200), P95 = percentile(iff(Status == 200, LatencyMs, int(null)), 95), Regions = make_set_if(ApimRegion, Status == 200) by Target\n| extend Availability = round(100.0 * Ok / Probes, 2), Failed = Probes - Ok, RegionsServed = strcat_array(Regions, ' + ')\n| extend Summary = strcat(Failed, ' failed of ', Probes, ' probes | p95 ', P95, ' ms')\n| project Target, Availability, Summary, RegionsServed, Probes, Failed, P95\n| order by Target asc",
               "size": 4,
               "title": "Availability in the selected time range",
               "timeContextFromParameter": "TimeRange",
@@ -208,7 +208,7 @@
             "type": 3,
             "content": {
               "version": "KqlItem/1.0",
-              "query": "ApiProbe_CL\n| summarize arg_max(TimeGenerated, *) by Target\n| extend State = case(Status != 200, 'FAILING', ApimRegion == '${primary_region_name}', '${primary_region_name} (primary)', ApimRegion == '${dr_region_name}', '${dr_region_name} (DR)', 'Unknown')\n| project Target, State, Status, ApimRegion, BackendRegion, ResolvedIp, LatencyMs, AppVersion, LastProbe = TimeGenerated, Url, Error\n| order by Target asc",
+              "query": "ApiProbe_CL\n| where Target in ('internal', 'internet')\n| summarize arg_max(TimeGenerated, *) by Target\n| extend State = case(Status != 200, 'FAILING', ApimRegion == '${primary_region_name}', '${primary_region_name} (primary)', ApimRegion == '${dr_region_name}', '${dr_region_name} (DR)', 'Unknown')\n| project Target, State, Status, ApimRegion, BackendRegion, ResolvedIp, LatencyMs, AppVersion, LastProbe = TimeGenerated, Url, Error\n| order by Target asc",
               "size": 4,
               "title": "Latest probe details",
               "timeContextFromParameter": "TimeRange",
@@ -382,7 +382,7 @@
             "type": 3,
             "content": {
               "version": "KqlItem/1.0",
-              "query": "ApiProbe_CL\n| where Status == 200\n| summarize p50 = percentile(LatencyMs, 50) by bin(TimeGenerated, {TimeRange:grain}), Target\n| project TimeGenerated, Series = strcat(Target, ' p50'), Ms = p50\n| union (ApiProbe_CL | where Status == 200 | summarize p95 = percentile(LatencyMs, 95) by bin(TimeGenerated, {TimeRange:grain}), Target | project TimeGenerated, Series = strcat(Target, ' p95'), Ms = p95)\n| order by TimeGenerated asc",
+              "query": "ApiProbe_CL\n| where Target in ('internal', 'internet') and Status == 200\n| summarize p50 = percentile(LatencyMs, 50) by bin(TimeGenerated, {TimeRange:grain}), Target\n| project TimeGenerated, Series = strcat(Target, ' p50'), Ms = p50\n| union (ApiProbe_CL | where Target in ('internal', 'internet') and Status == 200 | summarize p95 = percentile(LatencyMs, 95) by bin(TimeGenerated, {TimeRange:grain}), Target | project TimeGenerated, Series = strcat(Target, ' p95'), Ms = p95)\n| order by TimeGenerated asc",
               "size": 0,
               "title": "Probe latency p50 / p95 (successful calls, ms)",
               "timeContextFromParameter": "TimeRange",
@@ -407,7 +407,7 @@
             "type": 3,
             "content": {
               "version": "KqlItem/1.0",
-              "query": "ApiProbe_CL\n| summarize ErrorRate = round(100.0 * countif(Status != 200) / count(), 1) by bin(TimeGenerated, {TimeRange:grain}), Target\n| order by TimeGenerated asc",
+              "query": "ApiProbe_CL\n| where Target in ('internal', 'internet')\n| summarize ErrorRate = round(100.0 * countif(Status != 200) / count(), 1) by bin(TimeGenerated, {TimeRange:grain}), Target\n| order by TimeGenerated asc",
               "size": 0,
               "title": "Probe error rate (% non-200)",
               "timeContextFromParameter": "TimeRange",
@@ -463,7 +463,7 @@
             "type": 3,
             "content": {
               "version": "KqlItem/1.0",
-              "query": "let probes = ApiProbe_CL | project TimeGenerated, Target, Ok = Status == 200, ApimRegion, ResolvedIp;\nlet dns = probes\n| where isnotempty(ResolvedIp)\n| order by Target asc, TimeGenerated asc\n| extend PrevIp = iff(prev(Target) == Target, prev(ResolvedIp), '')\n| where isnotempty(PrevIp) and PrevIp != ResolvedIp\n| project Target, DnsSwitch = TimeGenerated;\nprobes\n| order by Target asc, TimeGenerated asc\n| extend PrevOk = iff(prev(Target) == Target, prev(Ok), true), PrevRegion = iff(prev(Target) == Target, prev(ApimRegion), '')\n| where Ok != PrevOk\n| extend NextTarget = next(Target), NextTime = next(TimeGenerated), NextRegion = next(ApimRegion)\n| where not(Ok)\n| project Target, FirstFailure = TimeGenerated, RegionBefore = PrevRegion, Recovered = iff(NextTarget == Target, NextTime, datetime(null)), RegionAfter = iff(NextTarget == Target, NextRegion, '')\n| join kind=leftouter dns on Target\n| extend DnsSwitch = iff(DnsSwitch between (FirstFailure .. coalesce(Recovered, now())), DnsSwitch, datetime(null))\n| summarize DnsSwitch = min(DnsSwitch) by Target, FirstFailure, RegionBefore, Recovered, RegionAfter\n| extend RtoMin = round(datetime_diff('second', coalesce(Recovered, now()), FirstFailure) / 60.0, 1)\n| extend DnsAfterMin = round(datetime_diff('second', DnsSwitch, FirstFailure) / 60.0, 1)\n| extend Outcome = case(isnull(Recovered), 'Ongoing', RegionAfter == '${dr_region_name}' and RegionBefore != '${dr_region_name}', 'Failover to DR', RegionAfter == '${primary_region_name}' and RegionBefore == '${dr_region_name}', 'Back to primary', 'Recovered in place')\n| project Target, Outcome, FirstFailure, DnsSwitch, Recovered, RtoMin, DnsAfterMin, RegionBefore, RegionAfter\n| order by FirstFailure desc",
+              "query": "let probes = ApiProbe_CL | where Target in ('internal', 'internet') | project TimeGenerated, Target, Ok = Status == 200, ApimRegion, ResolvedIp;\nlet dns = probes\n| where isnotempty(ResolvedIp)\n| order by Target asc, TimeGenerated asc\n| extend PrevIp = iff(prev(Target) == Target, prev(ResolvedIp), '')\n| where isnotempty(PrevIp) and PrevIp != ResolvedIp\n| project Target, DnsSwitch = TimeGenerated;\nprobes\n| order by Target asc, TimeGenerated asc\n| extend PrevOk = iff(prev(Target) == Target, prev(Ok), true), PrevRegion = iff(prev(Target) == Target, prev(ApimRegion), '')\n| where Ok != PrevOk\n| extend NextTarget = next(Target), NextTime = next(TimeGenerated), NextRegion = next(ApimRegion)\n| where not(Ok)\n| project Target, FirstFailure = TimeGenerated, RegionBefore = PrevRegion, Recovered = iff(NextTarget == Target, NextTime, datetime(null)), RegionAfter = iff(NextTarget == Target, NextRegion, '')\n| join kind=leftouter dns on Target\n| extend DnsSwitch = iff(DnsSwitch between (FirstFailure .. coalesce(Recovered, now())), DnsSwitch, datetime(null))\n| summarize DnsSwitch = min(DnsSwitch) by Target, FirstFailure, RegionBefore, Recovered, RegionAfter\n| extend RtoMin = round(datetime_diff('second', coalesce(Recovered, now()), FirstFailure) / 60.0, 1)\n| extend DnsAfterMin = round(datetime_diff('second', DnsSwitch, FirstFailure) / 60.0, 1)\n| extend Outcome = case(isnull(Recovered), 'Ongoing', RegionAfter == '${dr_region_name}' and RegionBefore != '${dr_region_name}', 'Failover to DR', RegionAfter == '${primary_region_name}' and RegionBefore == '${dr_region_name}', 'Back to primary', 'Recovered in place')\n| project Target, Outcome, FirstFailure, DnsSwitch, Recovered, RtoMin, DnsAfterMin, RegionBefore, RegionAfter\n| order by FirstFailure desc",
               "size": 0,
               "title": "Incidents and RTO (per probe path)",
               "timeContextFromParameter": "TimeRange",
@@ -563,7 +563,7 @@
             "type": 3,
             "content": {
               "version": "KqlItem/1.0",
-              "query": "let probes = ApiProbe_CL | project TimeGenerated, Target, Ok = Status == 200, Status, ApimRegion, ResolvedIp, Error;\nlet transitions = probes\n| order by Target asc, TimeGenerated asc\n| extend PrevOk = iff(prev(Target) == Target, prev(Ok), true)\n| where Ok != PrevOk\n| project TimeGenerated, Target, Event = iff(Ok, 'Recovered', 'First failure'), Detail = iff(Ok, strcat('HTTP 200 from APIM ', ApimRegion), strcat('HTTP ', Status, ' ', substring(Error, 0, 80)));\nlet regionSwitch = probes\n| where Ok and isnotempty(ApimRegion)\n| order by Target asc, TimeGenerated asc\n| extend PrevRegion = iff(prev(Target) == Target, prev(ApimRegion), '')\n| where isnotempty(PrevRegion) and PrevRegion != ApimRegion\n| project TimeGenerated, Target, Event = iff(ApimRegion == '${dr_region_name}', 'Serving from DR', 'Failback to primary'), Detail = strcat(PrevRegion, ' > ', ApimRegion);\nlet dnsSwitch = probes\n| where isnotempty(ResolvedIp)\n| order by Target asc, TimeGenerated asc\n| extend PrevIp = iff(prev(Target) == Target, prev(ResolvedIp), '')\n| where isnotempty(PrevIp) and PrevIp != ResolvedIp\n| project TimeGenerated, Target, Event = 'DNS record changed', Detail = strcat('${api_hostname} ', PrevIp, ' > ', ResolvedIp);\nunion transitions, regionSwitch, dnsSwitch\n| order by TimeGenerated desc",
+              "query": "let probes = ApiProbe_CL | where Target in ('internal', 'internet') | project TimeGenerated, Target, Ok = Status == 200, Status, ApimRegion, ResolvedIp, Error;\nlet transitions = probes\n| order by Target asc, TimeGenerated asc\n| extend PrevOk = iff(prev(Target) == Target, prev(Ok), true)\n| where Ok != PrevOk\n| project TimeGenerated, Target, Event = iff(Ok, 'Recovered', 'First failure'), Detail = iff(Ok, strcat('HTTP 200 from APIM ', ApimRegion), strcat('HTTP ', Status, ' ', substring(Error, 0, 80)));\nlet regionSwitch = probes\n| where Ok and isnotempty(ApimRegion)\n| order by Target asc, TimeGenerated asc\n| extend PrevRegion = iff(prev(Target) == Target, prev(ApimRegion), '')\n| where isnotempty(PrevRegion) and PrevRegion != ApimRegion\n| project TimeGenerated, Target, Event = iff(ApimRegion == '${dr_region_name}', 'Serving from DR', 'Failback to primary'), Detail = strcat(PrevRegion, ' > ', ApimRegion);\nlet dnsSwitch = probes\n| where isnotempty(ResolvedIp)\n| order by Target asc, TimeGenerated asc\n| extend PrevIp = iff(prev(Target) == Target, prev(ResolvedIp), '')\n| where isnotempty(PrevIp) and PrevIp != ResolvedIp\n| project TimeGenerated, Target, Event = 'DNS record changed', Detail = strcat('${api_hostname} ', PrevIp, ' > ', ResolvedIp);\nunion transitions, regionSwitch, dnsSwitch\n| order by TimeGenerated desc",
               "size": 0,
               "title": "Failover timeline (probe state changes, region switches, DNS changes)",
               "timeContextFromParameter": "TimeRange",
@@ -1615,7 +1615,7 @@
             "type": 3,
             "content": {
               "version": "KqlItem/1.0",
-              "query": "alertsmanagementresources\n| where type =~ 'microsoft.alertsmanagement/alerts'\n| extend e = properties.essentials\n| extend Rule = tostring(split(tostring(e.alertRule), '/')[-1]), Severity = tostring(e.severity), Condition = tostring(e.monitorCondition), State = tostring(e.alertState), Fired = todatetime(e.startDateTime), Resolved = todatetime(e.monitorConditionResolvedDateTime)\n| where Rule startswith '${app_alert_prefix}'\n| where Fired {TimeRange}\n| extend Region = case(Rule endswith '-${primary_short}', '${primary_region_name}', Rule endswith '-${dr_short}', '${dr_region_name}', '-')\n| extend Scenario = case(Rule has 'orders-5xx', 'S06 bad release', Rule has 'orders-latency', 'S07 latency', Rule has 'orders-throttled', 'S08 throttling', Rule has 'orders-replicas' or Rule has 'orders-restarts', 'S09 resilience', '-')\n| extend DurationMin = round(datetime_diff('second', coalesce(Resolved, now()), Fired) / 60.0, 1)\n| project Fired, Resolved, DurationMin, Rule, Region, Scenario, Severity, Condition, State\n| order by Fired desc",
+              "query": "alertsmanagementresources\n| where type =~ 'microsoft.alertsmanagement/alerts'\n| extend e = properties.essentials\n| extend Rule = tostring(split(tostring(e.alertRule), '/')[-1]), Severity = tostring(e.severity), Condition = tostring(e.monitorCondition), State = tostring(e.alertState), Fired = todatetime(e.startDateTime), Resolved = todatetime(e.monitorConditionResolvedDateTime)\n| where Rule startswith '${app_alert_prefix}'\n| where Fired {TimeRange}\n| extend Region = case(Rule endswith '-${primary_short}', '${primary_region_name}', Rule endswith '-${dr_short}', '${dr_region_name}', Rule has 'client-', 'global', '-')\n| extend Scenario = case(Rule has 'orders-5xx', 'S06 bad release', Rule has 'orders-latency', 'S07 latency', Rule has 'orders-throttled', 'S08 throttling', Rule has 'orders-replicas' or Rule has 'orders-restarts', 'S09 resilience', Rule has 'client-', 'S10 app identity', '-')\n| extend DurationMin = round(datetime_diff('second', coalesce(Resolved, now()), Fired) / 60.0, 1)\n| project Fired, Resolved, DurationMin, Rule, Region, Scenario, Severity, Condition, State\n| order by Fired desc",
               "size": 0,
               "title": "app-lab-* alerts (Azure Resource Graph, last 30 days, filtered to the time range)",
               "queryType": 1,
@@ -1785,6 +1785,308 @@
         ]
       },
       "name": "grp-inregion"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "7. Application identity: orders-client app registration (scenario S10, global)",
+        "expandable": true,
+        "expanded": true,
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "Application identity (scenario **[S10 App registration failure](${repo_url}/blob/main/docs/scenarios/10-app-identity-failure.md)**): the regions are **up**, but the `orders-client` **app registration** cannot call the Orders API. The `client-app` probe on the on-premises VM runs every 30 s: it reads the **latest** version of Key Vault secret `orders-client-secret` in `${key_vault_name}`, gets a **fresh** client-credentials token from Microsoft Entra ID and calls `/orders-api/orders` through APIM. `AuthStage` is the stage that failed: `keyvault` (secret unreadable), `token` (Entra rejected the client: AADSTS7000215 invalid secret, AADSTS7000222 expired secret, AADSTS700016 app not found, AADSTS7000112 app disabled, AADSTS500011 resource principal not found) or `api` (token issued, API refused it: 401 = `Orders.Read` role missing), else `ok`.\n\nIdentity is **global**: Entra ID, the app registration and the Key Vault are shared by both regions and both gateways validate the same tokens, so **failing over cannot help**. The internal / internet probes above use cached managed-identity tokens and stay green. Alerts `${app_alert_prefix}client-auth-failures` (Sev2) and `${app_alert_prefix}client-secret-expiring` (Sev3) go to the ops agent (`app-lab-inregion`); the fix is a Key Vault version rollback or a proper credential rotation. An empty `AuthStage` on new rows is ingestion lag of the new columns, not a failure."
+            },
+            "name": "identity-help"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiProbe_CL\n| where Target == 'client-app'\n| summarize arg_max(TimeGenerated, *)\n| extend State = case(Status == 200, 'OK', isempty(AuthStage), strcat('FAILING (HTTP ', Status, ')'), strcat('FAILING at ', AuthStage))\n| extend Title = 'Client app: Key Vault > Entra token > Orders API'\n| extend Detail = iff(Status == 200, strcat('HTTP 200 | ', coalesce(ApimRegion, '-'), ' | ', LatencyMs, ' ms'), substring(Error, 0, 160))\n| extend Updated = strcat('probe ', datetime_diff('second', now(), TimeGenerated), ' s ago')\n| project Title, State, Detail, Updated, Status, AuthStage, LastProbe = TimeGenerated",
+              "size": 4,
+              "title": "Client app now (latest client-app probe)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "tiles",
+              "noDataMessage": "No client-app probe rows in the selected time range.",
+              "tileSettings": {
+                "titleContent": {
+                  "columnMatch": "Title",
+                  "formatter": 1
+                },
+                "leftContent": {
+                  "columnMatch": "State",
+                  "formatter": 18,
+                  "formatOptions": {
+                    "thresholdsOptions": "colors",
+                    "thresholdsGrid": [
+                      {
+                        "operator": "==",
+                        "thresholdValue": "OK",
+                        "representation": "green",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "Default",
+                        "thresholdValue": null,
+                        "representation": "redBright",
+                        "text": "{0}{1}"
+                      }
+                    ]
+                  }
+                },
+                "secondaryContent": {
+                  "columnMatch": "Detail",
+                  "formatter": 1
+                },
+                "subtitleContent": {
+                  "columnMatch": "Updated",
+                  "formatter": 1
+                },
+                "showBorder": true,
+                "size": "auto"
+              }
+            },
+            "name": "identity-now",
+            "customWidth": "60"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiProbe_CL\n| where Target == 'client-app' and SecretExpiresInDays >= 0\n| summarize arg_max(TimeGenerated, SecretExpiresInDays)\n| extend Title = 'Client secret expires in (days)'\n| extend Detail = 'Key Vault ${key_vault_name} / orders-client-secret (latest version)'\n| extend Updated = strcat('alert at <= 14 days | probe ', datetime_diff('second', now(), TimeGenerated), ' s ago')\n| project Title, SecretExpiresInDays, Detail, Updated",
+              "size": 4,
+              "title": "Client secret expiry",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "tiles",
+              "noDataMessage": "Secret expiry unknown (no client-app row with SecretExpiresInDays yet).",
+              "tileSettings": {
+                "titleContent": {
+                  "columnMatch": "Title",
+                  "formatter": 1
+                },
+                "leftContent": {
+                  "columnMatch": "SecretExpiresInDays",
+                  "formatter": 18,
+                  "formatOptions": {
+                    "thresholdsOptions": "colors",
+                    "thresholdsGrid": [
+                      {
+                        "operator": "<=",
+                        "thresholdValue": "14",
+                        "representation": "redBright",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "<=",
+                        "thresholdValue": "30",
+                        "representation": "orange",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "Default",
+                        "thresholdValue": null,
+                        "representation": "green",
+                        "text": "{0}{1}"
+                      }
+                    ]
+                  }
+                },
+                "secondaryContent": {
+                  "columnMatch": "Detail",
+                  "formatter": 1
+                },
+                "subtitleContent": {
+                  "columnMatch": "Updated",
+                  "formatter": 1
+                },
+                "showBorder": true,
+                "size": "auto"
+              }
+            },
+            "name": "identity-secret-expiry",
+            "customWidth": "40"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiProbe_CL\n| where Target == 'client-app'\n| summarize Runs = count(), Ok = countif(Status == 200) by bin(TimeGenerated, {TimeRange:grain})\n| project TimeGenerated, SuccessPct = round(100.0 * Ok / Runs, 1)\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "Client app success % (Key Vault > token > API, every 30 s)",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "timechart",
+              "noDataMessage": "No client-app probe rows in the selected time range.",
+              "chartSettings": {
+                "showLegend": true,
+                "ySettings": {
+                  "min": 0,
+                  "max": 100
+                }
+              }
+            },
+            "name": "identity-success",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "ApiProbe_CL\n| where Target == 'client-app' and Status != 200\n| extend Stage = iff(isempty(AuthStage), '(not ingested yet)', AuthStage), Code = extract(@'(AADSTS\\d+)', 1, Error)\n| summarize Failures = count(), First = min(TimeGenerated), Last = max(TimeGenerated), Sample = take_any(substring(Error, 0, 200)) by Stage, Code, HTTP = Status\n| extend Meaning = case(Code == 'AADSTS7000215', 'invalid client secret (bad rotation or revoked credential)', Code == 'AADSTS7000222', 'client secret expired', Code == 'AADSTS700016', 'app registration not found', Code == 'AADSTS7000112', 'application disabled', Code == 'AADSTS500011', 'API service principal not found', Stage == 'api' and HTTP == 401, 'token rejected by validate-jwt (Orders.Read role missing?)', Stage == 'keyvault', 'probe cannot read the Key Vault secret', Stage == 'api', 'gateway / backend error (not identity)', '-')\n| project Last, First, Failures, Stage, HTTP, Code, Meaning, Sample\n| order by Last desc",
+              "size": 0,
+              "title": "Recent client-app failures by AuthStage and error",
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "${workspace_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No client-app failures in the selected time range (healthy).",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Failures",
+                    "formatter": 4,
+                    "formatOptions": {
+                      "palette": "red"
+                    }
+                  },
+                  {
+                    "columnMatch": "Stage",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "token",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "keyvault",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "api",
+                          "representation": "yellow",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "identity-failures",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "alertsmanagementresources\n| where type =~ 'microsoft.alertsmanagement/alerts'\n| extend e = properties.essentials\n| extend Rule = tostring(split(tostring(e.alertRule), '/')[-1]), Severity = tostring(e.severity), Condition = tostring(e.monitorCondition), State = tostring(e.alertState), Fired = todatetime(e.startDateTime), Resolved = todatetime(e.monitorConditionResolvedDateTime)\n| where Rule startswith '${app_alert_prefix}client-'\n| where Fired {TimeRange}\n| extend DurationMin = round(datetime_diff('second', coalesce(Resolved, now()), Fired) / 60.0, 1)\n| project Fired, Resolved, DurationMin, Rule, Severity, Condition, State\n| order by Fired desc",
+              "size": 0,
+              "title": "app-lab-client-* alerts (global identity; Azure Resource Graph, last 30 days, filtered to the time range)",
+              "queryType": 1,
+              "resourceType": "microsoft.resources/tenants",
+              "crossComponentResources": [
+                "/subscriptions/${subscription_id}"
+              ],
+              "visualization": "table",
+              "noDataMessage": "No app-lab-client-* alerts in the selected time range.",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Condition",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Fired",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Resolved",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "Severity",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Sev2",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Sev3",
+                          "representation": "yellow",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "identity-alerts"
+          }
+        ]
+      },
+      "name": "grp-identity"
     },
     {
       "type": 1,

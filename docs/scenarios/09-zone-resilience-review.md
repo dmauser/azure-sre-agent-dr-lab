@@ -286,4 +286,4 @@ Live rehearsal results:
 - The strongest insight was topological — internal callers bypass App Gateway, so APIM is the single point of
   failure that dominates both risk and cost.
 
-[← 08](08-apim-throttling.md) · [Index](README.md)
+[← 08](08-apim-throttling.md) · [Index](README.md) · [10 →](10-app-identity-failure.md)

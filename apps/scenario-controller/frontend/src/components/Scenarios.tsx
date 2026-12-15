@@ -1,6 +1,6 @@
 /**
  * Scenario cards: regional failover drills (S01-S05, DR agent), in-region incidents
- * (S06-S09, ops agent, no failover) and the manual failover / failback fallback.
+ * (S06-S10, ops agent, no failover) and the manual failover / failback fallback.
  *
  * Each action goes through a confirm dialog and runs server-side under a single
  * mutex; progress shows up in the action log and on the timeline.
@@ -10,7 +10,7 @@ import { api, type ManualKind, type ScenarioVerb } from '../api';
 import type { InRegionStatus, ScenarioInfo } from '../types';
 import { cx } from '../util';
 import { ConfirmDialog } from './ConfirmDialog';
-import { InRegionMonitor, ScenarioSignals, useInRegionStatus, ZonePosture } from './InRegionMonitor';
+import { InRegionMonitor, ScenarioSignals, SecretVersions, useInRegionStatus, ZonePosture } from './InRegionMonitor';
 
 const WHAT: Record<string, Partial<Record<ScenarioVerb, string[]>>> = {
   s01: {
@@ -67,6 +67,19 @@ const WHAT: Record<string, Partial<Record<ScenarioVerb, string[]>>> = {
     verify: ['Read-only: zone table for App Gateway, its public IP, the Container Apps environment, APIM (SKU + zones) and the probe VM in both regions.'],
     reset: ['Nothing to reset.'],
   },
+  s10: {
+    inject: [
+      'Writes a NEW version of the orders-client secret in Key Vault through the data-plane REST API (managed identity, Key Vault Secrets Officer on that one secret), tagged lab-scenario=s10.',
+      'BadRotation: a random wrong value, same expiry as the good version - the client-app probe gets AADSTS7000215 at the token stage.',
+      'Expiring: the same (valid) value with exp = now + 5 days - auth keeps working, app-lab-client-secret-expiring fires.',
+      'No Terraform, no Microsoft Graph: the app registration itself is not touched. CredentialRevoked is CLI-only.',
+    ],
+    verify: ['Shows the Key Vault versions (newest first, injected flag), the latest client-app probe rows, the app-lab-client-* alerts and confirms the managed-identity probes are green, no dr-lab-* alert fired and DNS is still primary.'],
+    reset: [
+      'If the newest version is tagged lab-scenario=s10: reads the newest enabled untagged version and writes it back as a new version (same value, contentType and expiry, no tags).',
+      'Nothing to roll back otherwise. After a CLI CredentialRevoked run use scenarios\\s10-app-identity-failure\\reset.ps1 (needs Terraform).',
+    ],
+  },
 };
 
 function ScenarioCard({
@@ -77,10 +90,12 @@ function ScenarioCard({
 }: {
   s: ScenarioInfo;
   busy: boolean;
-  ask: (s: ScenarioInfo, verb: ScenarioVerb) => void;
+  ask: (s: ScenarioInfo, verb: ScenarioVerb, mode?: string) => void;
   monitor?: InRegionStatus;
 }) {
   const [copied, setCopied] = useState(false);
+  const [mode, setMode] = useState(s.modes?.[0]?.id);
+  const modeInfo = s.modes?.find((m) => m.id === mode);
   const copy = () => {
     if (!s.prompt) return;
     void navigator.clipboard?.writeText(s.prompt).then(() => {
@@ -94,7 +109,7 @@ function ScenarioCard({
         <span className="scenario-id">{s.id.toUpperCase()}</span>
         <span className={cx('sev', `sev-${s.severity}`)}>{s.severity}</span>
       </header>
-      <h3>{s.title.replace(/^S0\d · /, '')}</h3>
+      <h3>{s.title.replace(/^S\d+ · /, '')}</h3>
       <p className="scenario-summary">{s.summary}</p>
       <p className="muted small">{s.story}</p>
       {s.group === 'in-region' ? (
@@ -115,6 +130,7 @@ function ScenarioCard({
       ) : null}
       {s.group === 'in-region' ? <ScenarioSignals id={s.id} status={monitor} /> : null}
       {s.id === 's09' ? <ZonePosture /> : null}
+      {s.id === 's10' ? <SecretVersions status={monitor} /> : null}
       <p className="expected small">
         <strong>Expect:</strong> {s.expected}
       </p>
@@ -126,8 +142,24 @@ function ScenarioCard({
           </button>
         </div>
       ) : null}
+      {s.modes?.length ? (
+        <div className="scenario-mode small">
+          <label>
+            Inject mode{' '}
+            <select value={mode} disabled={busy} onChange={(e) => setMode(e.target.value)}>
+              {s.modes.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {modeInfo ? <span className="muted">{modeInfo.description}</span> : null}
+          {s.cliOnly ? <span className="muted">{s.cliOnly}</span> : null}
+        </div>
+      ) : null}
       <div className="scenario-actions">
-        <button className={cx('btn', !s.noFault && 'danger')} disabled={busy} onClick={() => ask(s, 'inject')}>
+        <button className={cx('btn', !s.noFault && 'danger')} disabled={busy} onClick={() => ask(s, 'inject', mode)}>
           {s.noFault ? 'Show prompt' : 'Inject'}
         </button>
         <button className="btn" disabled={busy} onClick={() => ask(s, 'verify')}>
@@ -179,15 +211,17 @@ export function Scenarios({
     }
   };
 
-  const ask = (s: ScenarioInfo, verb: ScenarioVerb) =>
+  const ask = (s: ScenarioInfo, verb: ScenarioVerb, mode?: string) => {
+    const injectMode = verb === 'inject' && s.modes?.length ? mode ?? s.modes[0]?.id : undefined;
     setPending({
-      title: `${verb === 'inject' ? (s.noFault ? 'Show the prompt for' : 'Inject') : verb === 'verify' ? 'Verify' : 'Reset'} ${s.title}?`,
+      title: `${verb === 'inject' ? (s.noFault ? 'Show the prompt for' : 'Inject') : verb === 'verify' ? 'Verify' : 'Reset'} ${s.title}${injectMode ? ` (mode ${injectMode})` : ''}?`,
       body: verb === 'inject' ? s.summary : verb === 'verify' ? `Checks the expected outcome: ${s.expected}` : 'Removes what this scenario injected.',
       details: WHAT[s.id]?.[verb],
-      label: `${s.id.toUpperCase()} ${verb}`,
+      label: `${s.id.toUpperCase()} ${verb}${injectMode ? ` ${injectMode}` : ''}`,
       destructive: verb === 'inject' && !s.noFault,
-      run: () => api.scenario(s.id, verb),
+      run: () => api.scenario(s.id, verb, injectMode),
     });
+  };
 
   const askManual = (kind: ManualKind) =>
     setPending({

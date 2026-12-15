@@ -25,9 +25,11 @@ How to answer (fast — at most 4 queries):
 1. Probe summary (last 15 minutes):
    ```kusto
    ApiProbe_CL
-   | where TimeGenerated > ago(15m)
+   | where TimeGenerated > ago(15m) and Target in ("internal", "internet")
    | summarize Total=count(), Ok=countif(Status==200), arg_max(TimeGenerated, ApimRegion, ResolvedIp) by Target
    ```
+   (`Target == "client-app"` is the global app-registration probe: an identity failure there is never a regional
+   event — answer **NO** and point the caller to the ops agent's identity playbook.)
 2. Service Health:
    ```kusto
    SimulatedServiceHealth_CL

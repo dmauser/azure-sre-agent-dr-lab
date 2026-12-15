@@ -9,10 +9,11 @@ company Contoso has two kinds of API consumers:
 - **Internet** clients that come in through **Azure Front Door** → **Application Gateway** → internal APIM. Front Door
   fails over automatically. The agent checks it and stops it from flapping back too early.
 
-Everything is deployed with Terraform and PowerShell 7. It ships nine scenarios — five regional failures (Chaos
-Studio, simulated Service Health, an ITSM major-incident webhook, DR drift, full region loss) and four in-region
+Everything is deployed with Terraform and PowerShell 7. It ships ten scenarios — five regional failures (Chaos
+Studio, simulated Service Health, an ITSM major-incident webhook, DR drift, full region loss), four in-region
 incidents the ops agent fixes in place without failing over (bad release, latency, APIM throttling drift, zone
-resilience review) — and two pre-configured SRE agents.
+resilience review) and one global identity failure that no failover can fix (a broken app-registration credential) —
+and two pre-configured SRE agents.
 An **Azure Monitor workbook** ([docs/WORKBOOK.md](docs/WORKBOOK.md)) shows in the portal who is serving traffic, the
 failover timeline with the measured RTO, regional component health, alerts and control-plane changes.
 The **Scenario Controller** ([docs/CONTROLLER.md](docs/CONTROLLER.md)) is a web console hosted in Central US,
@@ -79,14 +80,14 @@ flowchart TB
   end
 
   subgraph OnPrem["rg-drlab-onprem · West US 3 · 10.0.0.0/16 (simulated datacenter)"]
-    VM[Probe VM B2s<br/>curl every 30 s → Logs Ingestion API]
+    VM[Probe VM B2s<br/>MI probe curl every 30 s<br/>+ client-app probe: Key Vault secret → fresh Entra token<br/>→ Logs Ingestion API]
   end
 
   subgraph Global["rg-drlab-global"]
     PDNS[(Private DNS<br/>api.contoso.internal TTL 30)]
     AFD[Azure Front Door Standard<br/>origins agw-eus2 p1 · agw-cus p2<br/>probe /health/deep]
     LAW[(Log Analytics<br/>ApiProbe_CL · SimulatedServiceHealth_CL<br/>diagnostics APIM/AGW/AFD/ACA)]
-    AL[Alerts dr-lab-*]
+    AL[Alerts dr-lab-* · app-lab-*]
   end
 
   subgraph Primary["rg-drlab-primary-eus2 · East US 2 · 10.10.0.0/16"]
@@ -114,10 +115,12 @@ flowchart TB
   VM -->|api.contoso.internal → active APIM IP| APIM1
   VM -.after DNS swap.-> APIM2
   CLI -.token.-> APP
+  VM -.client-app probe: client credentials.-> CLI
   APIM1 & APIM2 -.validate-jwt.-> APP
   VM --> LAW
   AFD & APIM1 & APIM2 & AGW1 & AGW2 --> LAW
   LAW --> AL --> DRA
+  AL -->|app-lab-*| OPS
   DRA <-->|A2A| OPS
   CH -.NSG fault.-> APIM1
   DRA -->|approved runbook| PDNS & ACA2 & AFD
@@ -275,7 +278,7 @@ Deploy the Azure SRE Agent APIM regional failover lab from this repository.
 
 | Resource group | Region | Contents |
 |---|---|---|
-| `rg-drlab-global` | Central US | Private DNS zone `contoso.internal`, Front Door Standard, Log Analytics + DCE/DCR, Application Insights, alerts, Azure Monitor workbook *DR Lab — Regional Failover*, Key Vault (internal CA + APIM cert) |
+| `rg-drlab-global` | Central US | Private DNS zone `contoso.internal`, Front Door Standard, Log Analytics + DCE/DCR, Application Insights, alerts, Azure Monitor workbook *DR Lab — Regional Failover*, Key Vault (internal CA + APIM cert, `orders-client` client secret read by the client-app probe) |
 | `rg-drlab-primary-eus2` | East US 2 | VNet 10.10.0.0/16, APIM Developer (internal), Container Apps env + `orders-api`, App Gateway Standard_v2, DNS resolver, NSGs, Chaos Studio experiment, **SRE Agent `sre-ops-eus2`** |
 | `rg-drlab-dr-cus` | Central US | VNet 10.20.0.0/16, APIM Developer (internal), Container Apps env + `orders-api` (min 0), App Gateway, DNS resolver, **SRE Agent `sre-dr-cus`** |
 | `rg-drlab-onprem` | West US 3 | VNet 10.0.0.0/16 (peered to both regions), probe VM B2s |
@@ -293,7 +296,7 @@ All values the scripts need come from `terraform output` (`infra/terraform/outpu
 | Networking | 3 VNets, 4 peerings, 2 resolvers | Regional VNets peered only to on-prem (hub-and-spoke stand-in), no region↔region peering; one DNS resolver inbound endpoint per region |
 | API layer | 2 APIM, 2 ACA environments, 2 Container Apps | Identical APIs in both regions; DR backend is pilot light (min 0 replicas) |
 | Internet ingress | 1 Front Door profile, 2 App Gateways, 2 public IPs | Omitted with `-SkipInternet` |
-| Observability | 1 Log Analytics, 1 App Insights, 1 DCE, 1 DCR, 6 alert rules, 1 availability test, 1 workbook | Diagnostic settings on APIM, App Gateways and Front Door; workbook in [docs/WORKBOOK.md](docs/WORKBOOK.md) |
+| Observability | 1 Log Analytics, 1 App Insights, 1 DCE, 1 DCR, 17 alert rules (`dr-lab-*`, `app-lab-*`), 1 availability test, 1 workbook | Diagnostic settings on APIM, App Gateways and Front Door; workbook in [docs/WORKBOOK.md](docs/WORKBOOK.md) |
 | Security | 1 Key Vault, 2 Entra apps, 3 user-assigned identities | Internal CA + `api.contoso.internal` certificate |
 | Compute | 1 VM (Standard_B2s) | On-prem probe and test client, no public IP |
 | Fault injection | 1 Chaos Studio experiment | Omitted with `-SkipChaos` |
@@ -356,6 +359,15 @@ and the deep health probe only test `/healthz`, so they stay healthy and no `dr-
 | [08](docs/scenarios/08-apim-throttling.md) | APIM throttling | Out-of-band rate limit on `getOrder` (policy drift) | `app-lab-orders-throttled-eus2` Sev3 | `sre-ops-eus2` | **No**: remove policy |
 | [09](docs/scenarios/09-zone-resilience-review.md) | Zone resilience review | No fault — single-zone exposure review | Chat prompt | `sre-ops-eus2` | **No**: report only |
 
+**Global (S10)** — a shared dependency breaks in both regions at once. One Entra tenant issues the tokens and both
+APIM instances run the same `validate-jwt`, so the DR region fails exactly the same way. A dedicated **client-app
+probe** on the probe VM mints a fresh client-credentials token every 30 s (the managed-identity probes cache theirs
+for up to 24 h and stay green).
+
+| # | Scenario | What it simulates | Signal | Handled by | Failover? |
+|---|---|---|---|---|---|
+| [10](docs/scenarios/10-app-identity-failure.md) | App registration failure | Bad secret rotation, revoked credential or a secret about to expire on `drlab-orders-client` | `app-lab-client-auth-failures` Sev2, `app-lab-client-secret-expiring` Sev3 | `sre-ops-eus2` | **No**: roll back / rotate the credential |
+
 ```powershell
 ./scenarios/s01-apim-region-outage/inject.ps1
 ./scenarios/s01-apim-region-outage/verify.ps1
@@ -409,6 +421,8 @@ A 45-minute script with talk tracks is in [docs/SRE-DEMO-RUNBOOK.md](docs/SRE-DE
 6. Ask for failback after recovery.
 7. Optional in-region act: **S06** (bad release) to show the ops agent rolling back in place while the DR agent stays
    quiet, and **S09** for a zone-resilience review.
+8. Optional global act: **S10** (`-Mode BadRotation`) to show an outage that hits both regions at once, where the
+   ops agent proves failover cannot help and proposes a Key Vault secret rollback.
 
 ---
 
@@ -479,7 +493,8 @@ The lab favours a short deployment and easy demos. The main shortcuts:
 | Review mode with a human approval per step | Same, plus change records and Teams approvals |
 
 Full list and rationale: [docs/SECURITY.md#lab-shortcuts-vs-production](docs/SECURITY.md#lab-shortcuts-vs-production).
-No secrets are stored in the repo. The client secret lives in Key Vault and Terraform state, and state is git-ignored.
+No secrets are stored in the repo. The `orders-client` secret lives in Key Vault (the client-app probe reads it there)
+and is still in Terraform state, and state is git-ignored.
 
 ---
 
@@ -487,7 +502,8 @@ No secrets are stored in the repo. The client secret lives in Key Vault and Terr
 
 See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): APIM deployment timeouts, probe telemetry missing,
 Front Door 403 with healthy origins (FDID), Front Door not failing over or returning too early (10-min restore
-delay), DNS still resolving the old IP, agents not receiving alerts, HTTP trigger creation, empty diagnostic tables.
+delay), DNS still resolving the old IP, agents not receiving alerts, HTTP trigger creation, empty diagnostic tables,
+S10 client-app probe rows without `AuthStage`.
 
 ---
 
@@ -510,7 +526,7 @@ delay), DNS still resolving the old IP, agents not receiving alerts, HTTP trigge
 │   ├── ask-agent.ps1           Chat with an SRE Agent from the terminal (start/continue/cancel threads)
 │   ├── sre-approvals.ps1       List what an incident thread is waiting for (pending approvals)
 │   └── lib/                    Shared helpers (common.ps1, runbook.ps1)
-├── scenarios/                  s01…s09: inject / verify / reset (+ _common, incl. the load.sh traffic generator)
+├── scenarios/                  s01…s10: inject / verify / reset (+ _common, incl. the load.sh traffic generator)
 ├── sre-agent/                  Agent configuration as code
 │   ├── common-prompts/  subagents/  skills/  knowledge/
 │   ├── scheduled-tasks/  http-triggers/  incident-filters.json
@@ -554,7 +570,9 @@ delay), DNS still resolving the old IP, agents not receiving alerts, HTTP trigge
   make APIM call itself. Always set the backend URL when importing.
 - **Probe token guard.** `probe.sh` does not stop when IMDS returns no token, so a managed identity hiccup produces
   `401` rows that count as non-200 and can trip the Sev1 internal alert. The agents check status codes before
-  proposing a failover (`401` is not a regional signal).
+  proposing a failover (`401` is not a regional signal). The same IMDS token cache (up to 24 h) is why the
+  managed-identity probes cannot see an app-registration failure; S10 adds a separate client-app probe
+  (`client-probe.sh`) that requests a fresh client-credentials token on every run.
 - **Front Door Standard, no WAF; HTTP between Front Door and App Gateway.** Acceptable for a lab with the
   `X-Azure-FDID` check; production uses Premium + WAF and HTTPS end to end ([SECURITY.md](docs/SECURITY.md#lab-shortcuts-vs-production)).
 - `call-api.ps1 -Count` is capped at 100 calls per run; use `watch-lab.ps1` for continuous monitoring.

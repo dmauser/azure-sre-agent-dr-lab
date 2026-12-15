@@ -36,12 +36,19 @@ interface LastRow {
   Error: string;
 }
 
+/**
+ * Only the managed-identity probes (internal / internet) feed the regional view, the runbook and the DR
+ * episode. The client-app probe (S10) fails on identity problems, which are global - never a regional outage.
+ */
+const MI_TARGETS = '"internal", "internet"';
+
 export async function readProbeTelemetry(): Promise<ProbeTelemetry> {
   const hours = config.lookbackHours;
   const [buckets, last] = await Promise.all([
     kql<BucketRow>(
       `ApiProbe_CL
 | where TimeGenerated > ago(${hours}h)
+| where Target in (${MI_TARGETS})
 | summarize total = count(), ok = countif(Status == 200),
     okPrimary = countif(Status == 200 and ApimRegion == 'East US 2'),
     okDr = countif(Status == 200 and ApimRegion == 'Central US'),
@@ -53,6 +60,7 @@ export async function readProbeTelemetry(): Promise<ProbeTelemetry> {
     kql<LastRow>(
       `ApiProbe_CL
 | where TimeGenerated > ago(60m)
+| where Target in (${MI_TARGETS})
 | summarize arg_max(TimeGenerated, Status, ApimRegion, BackendRegion, LatencyMs, AppVersion, ResolvedIp, Error) by Target`,
       'PT1H',
     ),

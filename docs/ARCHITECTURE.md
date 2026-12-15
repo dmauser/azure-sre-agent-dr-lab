@@ -37,16 +37,16 @@ how traffic, telemetry and the two Azure SRE Agents behave when the primary regi
 ```mermaid
 flowchart LR
   subgraph ONPREM["Simulated on-premises · West US 3 · rg-drlab-onprem"]
-    VM["vm-drlab-onprem<br/>Ubuntu · systemd-resolved<br/>api-probe.timer (30 s)"]
+    VM["vm-drlab-onprem<br/>Ubuntu · systemd-resolved<br/>api-probe.timer (30 s)<br/>client-probe.timer (30 s, S10)"]
   end
 
   subgraph GLOBAL["Global · rg-drlab-global (Central US)"]
     PDNS[("Private DNS zone<br/>contoso.internal<br/>api → active IP (TTL 30)<br/>api-eus2 / api-cus")]
     AFD["Azure Front Door Standard<br/>og-apim: agw-eus2 (P1), agw-cus (P2)"]
-    LAW[("Log Analytics<br/>ApiProbe_CL<br/>SimulatedServiceHealth_CL")]
+    LAW[("Log Analytics<br/>ApiProbe_CL (internal · internet · client-app)<br/>SimulatedServiceHealth_CL")]
     AI["App Insights<br/>avail-internet-health"]
-    KV["Key Vault<br/>api-gateway-tls"]
-    ALR["Alert rules dr-lab-*"]
+    KV["Key Vault<br/>api-gateway-tls<br/>orders-client-secret"]
+    ALR["Alert rules dr-lab-* · app-lab-*"]
     DCR["DCE / DCR"]
   end
 
@@ -67,7 +67,7 @@ flowchart LR
     DR["SRE Agent<br/>sre-dr-cus<br/>snet-sre-agent 10.20.5.0/27"]
   end
 
-  ENTRA["Microsoft Entra ID<br/>orders-api app (Orders.Read)"]
+  ENTRA["Microsoft Entra ID<br/>orders-api app (Orders.Read)<br/>orders-client app (client credentials)"]
   NET(("Internet<br/>clients"))
 
   VM -- "peering onprem-to-eus2" --> RES1
@@ -82,10 +82,13 @@ flowchart LR
   APIM1 & APIM2 -. "validate-jwt" .-> ENTRA
   VM -- "Logs Ingestion API" --> DCR --> LAW
   LAW --> ALR --> DR
+  ALR -- "app-lab-*" --> OPS
   AI --> ALR
   OPS <-. "A2A (read-only)" .-> DR
   CHAOS -. "deny rule" .-> APIM1
   KV -. "TLS cert" .-> APIM1 & APIM2
+  KV -. "client secret (S10 client-app probe)" .-> VM
+  VM -. "client-credentials token" .-> ENTRA
 ```
 
 The hand-drawn version of this diagram is [images/architecture.svg](images/architecture.svg).
@@ -320,6 +323,7 @@ around it:
 | **Unreachable** | S01, S05 | Probes `Status 0`, Front Door origin unhealthy, Service Health | `dr-lab-*` (Sev1/2) | `sre-dr-cus` → `regional-failover` | Fail **over around** the fault (DNS swap, Front Door origin, DR scale-up) |
 | **Up but misbehaving** | S06–S08 | 5xx / p95 latency / 429 per operation in `ApiManagementGatewayLogs`; health probes green | `app-lab-*` (Sev2/3) | `sre-ops-eus2` → `app-incident-investigator` | Fix **in place** (rollback, restart / scale out, remove a drifted policy) |
 | **Healthy, at risk** | S09, S04 | Configuration review; S09 also watches the replica floor and restarts of `orders-api` | — (chat / scheduled task); `app-lab-orders-replicas-*` / `-restarts-*` (Sev3) if the floor is breached | ops (zones) / DR (readiness) | Report; changes only on approval |
+| **Fine, but a global dependency is broken** | S10 | Client-app probe fails at `AuthStage = token` (`AADSTS…`) or reports `SecretExpiresInDays ≤ 14`; managed-identity probes green in every region | `app-lab-client-*` (Sev2/3, tag `regionRole = global`, description `[global]`) | `sre-ops-eus2` → `app-incident-investigator` | Fix the **credential** (Key Vault rollback, proper rotation); failover cannot help |
 
 Why the boundary holds by construction:
 
@@ -353,6 +357,19 @@ Failing over for an in-region problem is the expensive wrong answer: it spends t
 failback on something a one-line rollback fixes — and if the same release or configuration is in both regions, it does
 not even help. The reverse is equally wrong: the ops agent never touches DNS, Front Door or the DR region.
 
+**Global dependencies** are the third case. Some components are not regional at all: a failover keeps using the very
+same instance, so it moves the outage instead of escaping it.
+
+| Scope | Components in this lab | A failure is fixed by |
+|---|---|---|
+| Regional | APIM, App Gateway, Container Apps, DNS resolver inbound endpoint (one per region) | Failover (S01, S05) or an in-place fix (S06–S08) |
+| Global, highly available by the platform | Microsoft Entra ID (one tenant: token endpoint, app registrations, credentials), Front Door, Private DNS zone | The platform; the lab can only detect it |
+| Global, lab configuration | `orders-api` / `orders-client` app registrations, the client secret in Key Vault, the `validate-jwt` issuer / audience / role (identical in both APIMs) | A configuration fix — S10 |
+
+S10 breaks the last row: the `orders-client` credential stops working, every region rejects the call the same way,
+and the ops agent proves it with the client-app probe and fixes the credential. See
+[scenario 10](scenarios/10-app-identity-failure.md).
+
 **Zone loss** sits on this boundary too. If the primary region's components were zone-redundant, the loss of one
 availability zone would stay invisible or in-region. In the default lab the network edge already is (App Gateway v2
 and its Standard public IP are zone-redundant by platform default when no zones are pinned), but the rest is not
@@ -380,6 +397,27 @@ Ingestion API (DCE + DCR) with the same identity — no secrets on the VM.
 | `ResolvedIp` | `10.10.1.4` | DNS state (internal path) |
 | `Error` | `curl exit 28: …` | failure reason |
 
+### Client-app probe (S10)
+
+The probe above uses the VM's managed identity, and IMDS caches that token for up to 24 hours, so it cannot see a
+broken app registration or client secret. A second unit, `client-probe.timer`, runs `/opt/lab/client-probe.sh` every
+30 s (`probe_interval_seconds`) and exercises the client-credentials flow end to end, with a **fresh token every run**:
+
+1. Read `orders-client-secret` from Key Vault (VM managed identity, *Key Vault Secrets User* on that one secret) and
+   compute `SecretExpiresInDays` from the version's `exp`.
+2. Request a token from `login.microsoftonline.com/<tenant>/oauth2/v2.0/token` as `drlab-orders-client-<s>`.
+3. Call `GET /orders` through `api.contoso.internal` with that token.
+
+It writes one `ApiProbe_CL` row per run with `Target = client-app` and two extra columns:
+
+| Column | Example | Use |
+|---|---|---|
+| `AuthStage` | `keyvault` / `token` / `api` / `ok` | where the flow stopped |
+| `SecretExpiresInDays` | `730`, `5`, `-1` (unknown) | credential hygiene |
+| `Error` | `token: AADSTS7000215: Invalid client secret provided…` | prefixed with the failing stage |
+
+The client-app rows never feed the `dr-lab-api-unreachable-*` rules (those filter `Target` `internal` / `internet`).
+
 ### Simulated Service Health
 
 Real Service Health events cannot be generated on demand, so `SimulatedServiceHealth_CL` (same DCR) receives rows
@@ -403,6 +441,8 @@ Global.
 | `app-lab-orders-throttled-<eus2\|cus>` | Log search (same) | `>= 10` responses with `429` | Sev3 |
 | `app-lab-orders-restarts-<eus2\|cus>` | Metric (`orders-api` Container App) | `RestartCount` (max) `> 2` in 15 min: a replica is crash-looping | Sev3 |
 | `app-lab-orders-replicas-eus2` | Metric (primary `orders-api` Container App) | `Replicas` (max) `< 1` for 15 min: below the configured floor. Primary only — the DR copy is pilot light (min 0) by design | Sev3 |
+| `app-lab-client-auth-failures` | Log search (`ApiProbe_CL`, `Target = client-app`) | `>= 50 %` of client-app runs `!= 200` in 5 min (every 1 min); result carries `AuthStage` and an `Error` sample | Sev2 |
+| `app-lab-client-secret-expiring` | Log search (same) | `min(SecretExpiresInDays) <= 14` over 15 min (every 5 min), `-1` ignored | Sev3 |
 
 The six log-search `app-lab-*` rules (three per region, in `rg-drlab-global`, tag `owner = sre-ops`) filter on
 `ApiId == "orders-api"`, evaluate every 5 minutes over a 10-minute window and auto-mitigate. The `Total >= 20` floor
@@ -414,6 +454,10 @@ The three metric rules (`azurerm_monitor_metric_alert.inregion_aca`, same resour
 and is any replica restarting? Both are silent at baseline (`RestartCount` 0, `Replicas` = `minReplicas`); none of the
 S06–S08 faults restart or remove replicas, so they never double-fire with the gateway-log rules. Same title prefix, so
 the ops agent's `app-lab-inregion` plan picks them up and the DR agent's `dr-lab-regional` plan ignores them.
+
+The two identity rules (`azurerm_monitor_scheduled_query_rules_alert_v2.identity`, S10) are tagged `owner = sre-ops`,
+`regionRole = global` and their descriptions start with `[global]`, so the ops agent knows before its first query that
+a failover cannot help. They auto-mitigate and match the same `app-lab-inregion` plan.
 
 `dr-lab-probe-telemetry-missing` exists so that a silent probe is never mistaken for a healthy API. The DR agent treats
 it as a monitoring blind spot (check the VM and use the diagnostic logs), never as a failover signal.
@@ -462,6 +506,7 @@ investigation attempt, 1-hour merge window), handled by `app-incident-investigat
 | S07 | Latency degradation | Primary orders-api: `FAULT_LATENCY_MS=2000` (±20 % jitter on `/orders*`); + `lab-load` | `app-lab-orders-latency-eus2` |
 | S08 | APIM throttling (drift) | Out-of-band operation policy on primary `getOrder`: `rate-limit-by-key` 5 / 60 s keyed on client IP (not in Terraform); + `lab-load` | `app-lab-orders-throttled-eus2` |
 | S09 | Zone resilience review | None — chat prompt to the ops agent | Agent answer vs `verify.ps1` (`Get-ZonePosture`) |
+| S10 | App registration failure (global) | `BadRotation`: wrong value written as the newest version of `orders-client-secret`; `Expiring`: same value, `exp` in 1–14 days; `CredentialRevoked` (CLI only): `lab-client-credentials` deleted from the Entra app. New versions tagged `lab-scenario=s10` | `app-lab-client-auth-failures` / `app-lab-client-secret-expiring` |
 
 The in-region fault switches live in the sample app (`apps/orders-api/server.js`): `FAULT_ERROR_RATE` (0–1, `getOrder`
 only) and `FAULT_LATENCY_MS` (all `/orders*`). They default to off and `/healthz` ignores both. `scripts/reset-lab.ps1`
@@ -472,7 +517,12 @@ enforces that no `FAULT_*` variable is left on the primary app and that `lab-loa
 - **API identity:** Entra app `drlab-orders-api-<s>` exposes app role `Orders.Read`, v2 tokens, identifier URI
   `api://<client id>`. Both APIMs validate the same audience/issuer, so clients keep their token across regions.
 - **Callers:** the on-prem VM's managed identity (probe) and `drlab-orders-client-<s>` (client credentials, used by
-  `scripts\call-api.ps1` for the internet path).
+  the client-app probe and by `scripts\call-api.ps1` for the internet path). Its secret is stored in Key Vault as
+  `orders-client-secret` (content type `entra-client-secret;appId=<client id>`, expiry = the Entra credential's end
+  date); the VM reads it with *Key Vault Secrets User* scoped to that one secret.
+- **Identity is global.** One Entra tenant issues every token and both APIMs run the same `validate-jwt` (same
+  issuers, audiences and `Orders.Read` role), so an identity failure hits both regions at once and is never a failover
+  trigger (S10).
 - **TLS:** one self-signed certificate (`CN=api.contoso.internal`) generated in Key Vault, bound to both gateways;
   the on-prem VM and the App Gateways trust its PEM. Front Door presents its own managed certificate to internet clients.
 - **Agents:** each agent has a user-assigned identity (actions) and a system-assigned identity (agent infrastructure,

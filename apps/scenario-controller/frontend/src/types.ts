@@ -177,6 +177,7 @@ export interface Snapshot {
 export interface ActionRecord {
   id: string;
   action: string;
+  mode?: string;
   user: string;
   startedAt: string;
   finishedAt?: string;
@@ -198,8 +199,12 @@ export interface ScenarioInfo {
   drStance?: string;
   prompt?: string;
   noFault: boolean;
+  /** Inject modes (S10); the first one is the default. */
+  modes?: { id: string; label: string; description: string }[];
+  /** Variants that only exist as CLI scripts. */
+  cliOnly?: string;
 }
-/** GET /api/inregion - live monitor for the in-region scenarios (S06-S08). */
+/** GET /api/inregion - live monitor for the in-region scenarios (S06-S10). */
 export type InRegionRegion = 'primary' | 'dr';
 export type AlertKind = '5xx' | 'latency' | 'throttled' | 'restarts' | 'replicas';
 
@@ -251,7 +256,45 @@ export interface InRegionStatus {
   apps: Partial<Record<InRegionRegion, AppPosture>>;
   containers: Partial<Record<InRegionRegion, ContainerMetrics>>;
   operationPolicy?: { operation: string; present: boolean; injectedThrottle: boolean };
+  identity?: IdentityStatus;
   errors: { source: string; message: string }[];
+}
+
+/** S10: global identity signal - client-app probe, app-lab-client-* alerts, Key Vault versions (metadata). */
+export type IdentityAlertKind = 'client-auth-failures' | 'client-secret-expiring';
+
+export interface IdentityRuleStatus extends Omit<RuleStatus, 'kind' | 'region' | 'signal'> {
+  kind: IdentityAlertKind;
+}
+
+export interface ClientProbeSummary {
+  windowMinutes: number;
+  total: number;
+  ok: number;
+  okPct: number | null;
+  lastAt?: string;
+  lastStatus?: number;
+  lastStage?: string;
+  lastError?: string;
+  secretExpiresInDays: number | null;
+  apimRegion?: string;
+}
+
+export interface SecretVersion {
+  version: string;
+  id: string;
+  created: string;
+  expires?: string;
+  enabled: boolean;
+  injected: boolean;
+  contentType?: string;
+}
+
+export interface IdentityStatus {
+  thresholds: { failurePct: number; expiringDays: number };
+  probe?: ClientProbeSummary;
+  rules: IdentityRuleStatus[];
+  secret?: { vault: string; name: string; versions: SecretVersion[] };
 }
 
 /** GET /api/zones - S09 zone posture. */

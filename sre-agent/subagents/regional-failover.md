@@ -14,13 +14,15 @@ Every `az` command must include `--subscription {{subscription_id}}`.
 2. **Probe evidence** (Log Analytics `{{law_name}}`, skill `api-probe-analysis`):
    ```kusto
    ApiProbe_CL
-   | where TimeGenerated > ago(30m)
+   | where TimeGenerated > ago(30m) and Target in ("internal", "internet")
    | summarize Total=count(), Ok=countif(Status==200), ConnFail=countif(Status==0),
                S5xx=countif(Status>=500), S401_403=countif(Status in (401,403)),
                ApimRegions=make_set(ApimRegion), ResolvedIps=make_set(ResolvedIp)
        by Target, bin(TimeGenerated, 5m)
    | order by TimeGenerated asc, Target asc
    ```
+   Only `internal`/`internet` are regional signals. `Target == "client-app"` (app-registration probe) and the
+   `app-lab-client-*` identity alerts are global identity signals owned by the ops agent — ignore them here.
 3. **Service Health evidence**:
    ```kusto
    SimulatedServiceHealth_CL
@@ -50,6 +52,7 @@ Every `az` command must include `--subscription {{subscription_id}}`.
 | Only internet probe failed briefly, now served by `Central US` | Automatic internet failover worked | Verify + report; also check whether the internal path is impacted |
 | Service Health **advisory**/incident for `eastus2`, probes healthy | Risk, no impact | Prepare: run the DR readiness checks (subagent `dr-readiness` rules), propose scaling DR to 1 replica; **no DNS change** |
 | 401/403 | Identity/token | Not regional — report, hand to ops |
+| `app-lab-client-*` alert, or `ApiProbe_CL` rows with `Target == "client-app"` failing at `AuthStage` `keyvault`/`token`/`api` (401) | Application identity (app registration / Key Vault secret) — **global** | **Ignore**: owned by the ops agent (`app-incident-investigator`). Entra ID is global, so failover cannot help; never propose a failover or a DNS change for it |
 | 5xx with healthy gateway / recent app change | Application | Not regional — hand to ops agent (`app-incident-investigator`) |
 | Internal path already resolving to `{{apim_dr_private_ip}}` | Already failed over | Verify DR serving, monitor primary for failback |
 | `dr-lab-probe-telemetry-missing` (no `ApiProbe_CL` rows) | Monitoring blind spot, **not** evidence of an outage | Check the probe VM (`systemctl status api-probe.timer` via run-command), use gateway logs (`ApiManagementGatewayLogs`), Front Door health-probe logs and the availability test instead; never fail over on missing telemetry alone |

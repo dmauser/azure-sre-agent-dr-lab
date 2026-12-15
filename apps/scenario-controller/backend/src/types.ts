@@ -179,6 +179,8 @@ export interface Snapshot {
 export interface ActionRecord {
   id: string;
   action: string;
+  /** Inject mode (S10: BadRotation | Expiring). */
+  mode?: string;
   user: string;
   startedAt: string;
   finishedAt?: string;

@@ -5,7 +5,9 @@
 # Gateway / Container Apps per region, dr-lab-* alerts, Chaos executions and the
 # activity log (DNS record writes, Front Door origin changes), plus the in-region
 # health of the Orders API (S06-S09: 5xx, p95 total vs backend, 429, revisions,
-# replicas/restarts, app-lab-* alerts, zone posture).
+# replicas/restarts, app-lab-* alerts, zone posture) and the application identity
+# of the orders-client app registration (S10: client-app probe success, failures
+# by AuthStage/AADSTS code, Key Vault secret expiry, app-lab-client-* alerts).
 #
 # Content: files/workbook.json (templatefile). Portal edits are overwritten by the
 # next apply; change the template instead. Guide: docs/WORKBOOK.md.
@@ -45,6 +47,9 @@ locals {
     onprem_cidr       = local.onprem_cidr
     orders_primary_id = azurerm_container_app.orders["primary"].id
     orders_dr_id      = azurerm_container_app.orders["dr"].id
+    # Section 7 (application identity, S10). Vault name only: referencing the
+    # azuread_* resources would drag Graph reads into targeted workbook applies.
+    key_vault_name = azurerm_key_vault.lab.name
   })
 }
 
@@ -54,7 +59,7 @@ resource "azurerm_application_insights_workbook" "dr_lab" {
   resource_group_name = azurerm_resource_group.global.name
   location            = azurerm_resource_group.global.location
   display_name        = "DR Lab — Regional Failover (${var.prefix}-${local.s})"
-  description         = "Who serves traffic (internal/internet), failover timeline and RTO, regional APIM/Front Door/App Gateway health, dr-lab-* alerts, control-plane changes and in-region Orders API health (app-lab-* alerts, zone posture)."
+  description         = "Who serves traffic (internal/internet), failover timeline and RTO, regional APIM/Front Door/App Gateway health, dr-lab-* alerts, control-plane changes, in-region Orders API health (app-lab-* alerts, zone posture) and application identity (client-app probe, Key Vault secret expiry)."
   category            = "workbook"
   source_id           = lower(azurerm_log_analytics_workspace.lab.id)
   data_json           = local.workbook_json

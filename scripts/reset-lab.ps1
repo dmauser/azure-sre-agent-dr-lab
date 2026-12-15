@@ -4,7 +4,7 @@
   Returns the lab to its baseline: all scenarios reset, failed back to East US 2, faults removed.
 
 .DESCRIPTION
-  1. Runs every scenarios\s0*\reset.ps1 (errors are reported, not fatal).
+  1. Runs every scenarios\sNN-*\reset.ps1 (S01-S10) (errors are reported, not fatal).
   2. Runs scripts\failback.ps1 (DNS -> primary, primary Front Door origin enabled, DR min replicas 0).
   3. Enforces the baseline even if a scenario reset was skipped:
        - DR APP_VERSION = primary APP_VERSION
@@ -30,7 +30,7 @@ $repoRoot = Split-Path $PSScriptRoot -Parent
 $errors = [System.Collections.Generic.List[string]]::new()
 
 Write-Step 'Resetting scenarios'
-foreach ($reset in Get-ChildItem (Join-Path $repoRoot 'scenarios') -Directory -Filter 's0*' | Sort-Object Name | ForEach-Object { Join-Path $_.FullName 'reset.ps1' } | Where-Object { Test-Path $_ }) {
+foreach ($reset in Get-ChildItem (Join-Path $repoRoot 'scenarios') -Directory | Where-Object Name -Match '^s\d{2}-' | Sort-Object Name | ForEach-Object { Join-Path $_.FullName 'reset.ps1' } | Where-Object { Test-Path $_ }) {
     $name = Split-Path (Split-Path $reset -Parent) -Leaf
     Write-Info "-> $name"
     try { & $reset } catch { $errors.Add("${name}: $($_.Exception.Message)"); Write-Warn2 "$name reset failed: $($_.Exception.Message)" }

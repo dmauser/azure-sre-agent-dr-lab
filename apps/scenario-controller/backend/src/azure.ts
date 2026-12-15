@@ -5,7 +5,7 @@
  * IDENTITY_ENDPOINT; AZURE_CLIENT_ID selects the user-assigned identity. On a
  * workstation we fall back to the Azure CLI so the controller can be run
  * locally with `npm start`. Tokens are cached per resource (ARM, Log Analytics,
- * Azure Monitor ingestion, the SRE Agent data plane and the Orders API).
+ * Azure Monitor ingestion, Key Vault, the SRE Agent data plane and the Orders API).
  */
 
 import { execFile } from 'node:child_process';
@@ -20,6 +20,7 @@ export const resources = {
   arm: `${ARM}/`,
   logAnalytics: 'https://api.loganalytics.io',
   monitor: 'https://monitor.azure.com',
+  keyVault: 'https://vault.azure.net',
   sre: () => config.sreTokenResource,
   ordersApi: () => config.apiAudience,
 };

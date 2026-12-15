@@ -1,14 +1,16 @@
 # Scenario catalogue
 
-Nine scenarios for the Contoso Orders API: five **regional** (S01–S05, the DR agent's) and four **in-region**
-(S06–S09, the ops agent's). Each one injects a realistic fault (or event) with a PowerShell script, produces real
-telemetry and — except S04 and S09 — a real Azure Monitor alert or trigger, and has ready-to-paste prompts for the
-Azure SRE Agents. Scenarios S01–S04 can be combined; S05 includes S01 and S02. The Scenario Controller
-([CONTROLLER.md](../CONTROLLER.md)) exposes all of them as cards.
+Ten scenarios for the Contoso Orders API: five **regional** (S01–S05, the DR agent's), four **in-region**
+(S06–S09, the ops agent's) and one **global** (S10, the ops agent's). Each one injects a realistic fault (or event)
+with a PowerShell script, produces real telemetry and — except S04 and S09 — a real Azure Monitor alert or trigger,
+and has ready-to-paste prompts for the Azure SRE Agents. Scenarios S01–S04 can be combined; S05 includes S01 and S02.
+The Scenario Controller ([CONTROLLER.md](../CONTROLLER.md)) exposes all of them as cards.
 
-The two halves teach the same decision boundary from both sides: a region that is **unreachable** belongs to
+The scenarios teach the same decision boundary from every side: a region that is **unreachable** belongs to
 `sre-dr-cus` (fail over around it); a region that is **up but misbehaving** belongs to `sre-ops-eus2` (fix it in
-place). See [ARCHITECTURE.md → In-region vs regional incidents](../ARCHITECTURE.md#in-region-vs-regional-incidents).
+place); a **shared global dependency** that breaks — here, application identity in Microsoft Entra ID — also belongs
+to `sre-ops-eus2`, and failing over would not help at all. See
+[ARCHITECTURE.md → In-region vs regional incidents](../ARCHITECTURE.md#in-region-vs-regional-incidents).
 
 ### Regional scenarios (S01–S05)
 
@@ -32,6 +34,17 @@ place). See [ARCHITECTURE.md → In-region vs regional incidents](../ARCHITECTUR
 S06–S08 start a small load generator on the probe VM (`lab-load`, ~2 calls/s for 30 min) so the `app-lab-*` alerts
 have real consumer traffic; Front Door, App Gateway and the deep health probe only test `/healthz`, so they stay
 healthy and the `dr-lab-*` alerts stay quiet.
+
+### Global scenario (S10)
+
+| # | Scenario | Category | What breaks | Primary signal | Severity | Handled by | Failover? |
+|---|---|---|---|---|---|---|---|
+| 10 | [App registration failure](10-app-identity-failure.md) | Identity (global) | The `orders-client` app registration cannot get tokens: wrong secret written to Key Vault (`BadRotation`), credential deleted in Entra (`CredentialRevoked`), or secret about to expire (`Expiring`) | `app-lab-client-auth-failures` · `app-lab-client-secret-expiring` | Sev2 · Sev3 | `sre-ops-eus2` → `app-incident-investigator` | **No** — identity is global; roll back or rotate the credential |
+
+S10 needs no load generator: a dedicated **client-app probe** on the probe VM (`client-probe.timer`, every 30 s) reads
+the secret from Key Vault, mints a **fresh** client-credentials token from Entra on every run and calls the API, writing
+`Target = client-app` rows with `AuthStage` and `SecretExpiresInDays` to `ApiProbe_CL`. The managed-identity probes
+(`internal`, `internet`) stay green, so no `dr-lab-*` alert fires.
 
 ## How the scenarios are built
 
@@ -97,6 +110,21 @@ flowchart LR
   OPS -.A2A read-only: regional?.-> DRA[sre-dr-cus]
 ```
 
+The global scenario has its own probe and its own two alerts; they match the same `app-lab-inregion` response plan
+(title contains `app-lab-`), so the ops agent investigates them too:
+
+```mermaid
+flowchart LR
+  S10[S10 BadRotation / Expiring<br/>/ CredentialRevoked] --> KV[Key Vault secret<br/>orders-client-secret]
+  S10 -.CredentialRevoked.-> ENTRA[Entra app registration<br/>orders-client]
+  KV --> CP[client-probe.timer on probe VM<br/>fresh token every 30 s]
+  ENTRA --> CP
+  CP --> AP[ApiProbe_CL<br/>Target = client-app<br/>AuthStage · SecretExpiresInDays]
+  AP --> C1[app-lab-client-auth-failures Sev2]
+  AP --> C2[app-lab-client-secret-expiring Sev3]
+  C1 & C2 --> OPS2[sre-ops-eus2<br/>→ app-incident-investigator<br/>verdict: global identity, no failover]
+```
+
 ## Common commands
 
 Every scenario folder has the same three scripts (PowerShell 7.2+, run from the repo root, `az login` first):
@@ -113,7 +141,7 @@ Useful helpers:
 |---|---|
 | `./scripts/watch-lab.ps1 [-Probes]` | Live monitor (keep it on screen): one line per call through Front Door with `x-apim-region` / `x-backend-region`, plus DNS target, Front Door origin states and DR min replicas; green = East US 2, yellow = Central US, red = error |
 | `./scripts/failover.ps1` / `./scripts/failback.ps1` | Break-glass runbook (same steps the DR agent proposes), `-WhatIf` supported |
-| `./scripts/reset-lab.ps1` | All scenario resets (S01–S09) + failback + baseline enforcement (no `FAULT_*` variables, load generator stopped) |
+| `./scripts/reset-lab.ps1` | All scenario resets + failback + baseline enforcement (no `FAULT_*` variables, load generator stopped). Includes S10 (Key Vault rollback / credential re-issue) |
 | `./scripts/validate.ps1` | End-to-end health check of the lab |
 | Workbook **DR Lab — Regional Failover** (`terraform -chdir=infra/terraform output -raw workbook_url`) | Where to watch in the portal: who serves each path now, serving region over time, failover timeline with RTO, alerts, Chaos executions and DNS / Front Door changes ([WORKBOOK.md](../WORKBOOK.md)) |
 
@@ -122,7 +150,9 @@ Useful helpers:
 Every scenario page has the same sections: the story, architecture involved (diagram), how to activate, expected
 symptoms, expected alerts and timing, investigation clues (KQL / `az`), expected classification, expected agent
 behaviour and remediation, how to verify, how to reset, safety limits, suggested SRE Agent prompts and success
-criteria. In-region pages (06–09) add a **Why this is not a failover** section that walks through the decision boundary.
+criteria. In-region pages (06–09) add a **Why this is not a failover** section that walks through the decision boundary;
+the global page (10) replaces it with **Why identity is global and failover cannot help**, and adds an AADSTS code
+reference, production guidance and a rehearsal log.
 
 ## Rules that apply to every scenario
 
@@ -134,6 +164,9 @@ criteria. In-region pages (06–09) add a **Why this is not a failover** section
   removal in place, and never proposes a failover.
 - S06–S08 `reset.ps1` stop the load generator unless `-KeepLoad`; all in-region resets are safe to run after the agent
   has already fixed the problem.
+- S10 does the same for identity: the agent proposes a Key Vault secret rollback or a proper rotation, never a
+  failover. `CredentialRevoked` is CLI-only and its reset needs Microsoft Graph rights on the app registration
+  (it re-creates the credential with `terraform apply -target`).
 - `reset.ps1` removes the fault only. After a failover, run `./scripts/failback.ps1` (or ask the agent for failback)
   — it swaps DNS back, re-enables Front Door origin `agw-eus2` and scales the DR app back to 0.
 - Front Door returns traffic to a recovered origin only after the **10-minute restore delay**.

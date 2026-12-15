@@ -53,8 +53,8 @@ From top to bottom:
 | **Status gauges** | DNS target (PRIMARY / DR), Front Door origin states, DR orders-api `minReplicas` and running replicas, Chaos experiment status, active `dr-lab-*` alerts, DR APIM SKU (read-only), injected faults | ARM, Alerts Management |
 | **Client views** | *Internet client* and *Internal (on-prem) client* side by side: last status, `x-apim-region`, `x-backend-region`, latency, resolved IP or origin, and a sparkline of status and region | Controller probes, ApiProbe_CL |
 | **Probe charts** | Per-minute success and failure by target over the lookback window | ApiProbe_CL |
-| **Scenarios** | Two groups of cards with **Inject**, **Verify** and **Reset** (each with a confirmation dialog). *Regional failover drills*: S01–S05 (DR agent) plus **Manual failover** and **Manual failback**. *In-region incidents — ops agent, no failover*: S06–S09, each showing the owning agent, the expected alert, the expected agent action, the DR agent's stance and its **live signals** (alert state plus the one metric that scenario moves; S09 has an on-demand zone table). Live output of each action is streamed in the card. | ARM writes, VM run command |
-| **In-region monitor** | Above the S06–S09 cards, refreshed every 30 seconds: orders-api gateway health per region over the last 10 minutes (`getOrder` 5xx %, p95 `TotalTime`, HTTP 429 count), the nine `app-lab-*` alert rules (log and metric; *fired / resolved / quiet*), the orders-api revision, `APP_VERSION`, any `FAULT_*` variables, replica and restart counts per region, and the `getOrder` operation policy on the primary APIM. See [In-region monitor](#in-region-monitor). | `ApiManagementGatewayLogs`, Alerts Management, Azure Monitor metrics, ARM |
+| **Scenarios** | Two groups of cards with **Inject**, **Verify** and **Reset** (each with a confirmation dialog). *Regional failover drills*: S01–S05 (DR agent) plus **Manual failover** and **Manual failback**. *In-region incidents — ops agent, no failover*: S06–S10, each showing the owning agent, the expected alert, the expected agent action, the DR agent's stance and its **live signals** (alert state plus the one metric that scenario moves; S09 has an on-demand zone table; S10 has an inject-mode selector and the Key Vault versions of the client secret). Live output of each action is streamed in the card. | ARM writes, VM run command |
+| **In-region monitor** | Above the S06–S10 cards, refreshed every 30 seconds: orders-api gateway health per region over the last 10 minutes (`getOrder` 5xx %, p95 `TotalTime`, HTTP 429 count), the nine `app-lab-*` alert rules (log and metric; *fired / resolved / quiet*), the orders-api revision, `APP_VERSION`, any `FAULT_*` variables, replica and restart counts per region, the `getOrder` operation policy on the primary APIM, and the global identity block (client-app probe, `app-lab-client-*` alerts). See [In-region monitor](#in-region-monitor). | `ApiManagementGatewayLogs`, `ApiProbe_CL`, Alerts Management, Azure Monitor metrics, ARM, Key Vault |
 | **Timeline** | Chaos executions, alerts fired and resolved, and activity-log writes on the DNS record, Front Door origins, the DR container app, NSGs, peerings and the VM run command, each with its actor | Activity log, Alerts Management, Chaos |
 | **SRE Agent threads** | Recent investigations on the DR agent `sre-dr-cus`, with status and whether one is waiting for approval | SRE Agent data plane |
 
@@ -96,8 +96,9 @@ flowchart LR
 | Activity log, actor mapping | `backend/src/activity.ts`, `config.ts` |
 | Controller probes (internet client) | `backend/src/probes.ts` |
 | Log Analytics, Logs Ingestion | `backend/src/telemetry.ts` |
-| Scenarios S01–S09, manual failover/failback | `backend/src/scenarios.ts` |
+| Scenarios S01–S10, manual failover/failback | `backend/src/scenarios.ts` |
 | In-region helpers: env faults, APIM operation policy, on-prem load generator, zone posture | `backend/src/inregion.ts` |
+| S10 global identity: Key Vault secret versions (data plane), client-app probe reads | `backend/src/identity.ts` |
 | SRE Agent data plane | `backend/src/sre.ts` |
 | Diagram, tracker, client views, cards | `frontend/src/components/*.tsx` |
 
@@ -170,7 +171,7 @@ confirmation first.
 
 **Verify** checks the scenario's expected state, for example that the DR region is serving traffic after S01.
 
-### In-region incidents (S06–S09)
+### In-region incidents (S06–S10)
 
 These cards sit in their own group, *In-region incidents — ops agent, no failover*. The owner is the ops agent
 `sre-ops-eus2`. Each incident is fixed in place in East US 2, and nothing fails over. Every card acts only on
@@ -183,6 +184,29 @@ The DR agent `sre-dr-cus` is expected to stay out or answer that the incident is
 | **S07** Latency degradation | Sets `FAULT_LATENCY_MS=2000` on the primary orders-api, waits for the rollout, starts load | `app-lab-orders-latency-eus2` (Sev3) → the ops agent finds the slow revision | Removes every `FAULT_*` variable (`APP_VERSION` untouched); stops load |
 | **S08** APIM throttling misconfiguration | PUTs a `rate-limit-by-key` policy (5 calls / 60 s per client IP) on `orders-api` / `getOrder` in the primary APIM, replacing any existing operation policy (the log warns if one was there); starts load | `app-lab-orders-throttled-eus2` (Sev3) → the ops agent finds the policy | Deletes any `getOrder` operation policy (the lab baseline has none), re-reads to confirm it is gone; stops load |
 | **S09** Zone resilience review | Nothing is changed. The card shows the review prompt (with **Copy prompt**) to paste into `sre-ops-eus2` | No alert. The agent reviews zone posture and the cost and recreation impact of each fix | Nothing to undo |
+| **S10** App registration failure (global identity) | Writes a new version of the `orders-client` secret in Key Vault, tagged `lab-scenario=s10`. Mode **BadRotation** (default): a random wrong value, same expiry as the good version. Mode **Expiring**: the same valid value with `exp` = now + 5 days | BadRotation: `app-lab-client-auth-failures` (Sev2, the client-app probe gets `AADSTS7000215` at the token stage). Expiring: `app-lab-client-secret-expiring` (Sev3, auth keeps working). The ops agent identifies a global identity problem, not a regional one; the DR agent must not fail over | If the newest version carries the S10 tag, reads the newest enabled untagged version and writes it back as a new version (same value, `contentType` and `exp`, no tags) |
+
+**S10 notes.**
+
+- The controller cannot run Terraform or Microsoft Graph. Inject and reset use only the Key Vault data-plane REST API
+  (`https://<KEY_VAULT_NAME>.vault.azure.net`, `api-version=7.4`) with a managed-identity token for
+  `https://vault.azure.net`. They reproduce `scenarios/s10-app-identity-failure/inject.ps1` and `reset.ps1` exactly. The
+  app registration itself is never touched.
+- **CredentialRevoked is CLI-only.** It deletes the real client secret from the app registration (Microsoft Graph),
+  and its reset re-creates the credential with Terraform. Run
+  `scenarios\s10-app-identity-failure\inject.ps1 -Mode CredentialRevoked` and `reset.ps1` from a workstation. The API
+  answers `400` if any other mode is posted.
+- Secret values are never logged or returned. The card and `GET /api/inregion` show version metadata only: version id,
+  created, expires, enabled and the *injected* flag.
+- **Verify (S10)** prints the Key Vault versions (newest first, with the *injected* flag) and the latest client-app
+  probe rows (`ApiProbe_CL` where `Target == "client-app"`: status, `AuthStage`, `SecretExpiresInDays`, error). It
+  passes when the managed-identity probes (`internal` and `internet`) are still green, at least one
+  `app-lab-client-*` alert fired, no `dr-lab-*` alert fired, and DNS still points to the primary region.
+- **Reset** with nothing tagged is a no-op. If the client-app probe still fails after that (for example after a CLI
+  CredentialRevoked run), the log points to `reset.ps1`.
+- Client-app probe rows are kept out of every regional view: the runbook tracker, the probe charts and client views
+  read `ApiProbe_CL` only for `Target in ("internal", "internet")`, so a client-app failure never looks like a
+  regional outage.
 
 - **Load generator.** S06–S08 need consumer traffic. The controller does what `Start-VmLoad` / `Stop-VmLoad` in
   `scenarios/_common/common.ps1` do:
@@ -271,7 +295,7 @@ Only one action runs at a time. The card streams its log, and `GET /api/actions`
 
 ### In-region monitor
 
-The panel above the S06–S09 cards answers *is the incident visible, has the alert fired, and is the fault still in
+The panel above the S06–S10 cards answers *is the incident visible, has the alert fired, and is the fault still in
 place?* without opening the portal. It is read-only and refreshes every 30 seconds (and 15 seconds after any action).
 
 | Block | Content | Source |
@@ -280,11 +304,14 @@ place?* without opening the portal. It is read-only and refreshes every 30 secon
 | **Alerts** | Nine rules: the log alerts `app-lab-orders-{5xx,latency,throttled}-{eus2,cus}` and the metric alerts `app-lab-orders-restarts-{eus2,cus}` (`RestartCount` max > 2 over 15 min) and `app-lab-orders-replicas-eus2` (`Replicas` max < 1 over 15 min, primary only — the DR app idles at 0 replicas by design, so that cell reads *not tracked*). Each shows **Fired** (open alert, with age), **Resolved** (fired in the last 24 h and auto-resolved), **Quiet** (no alert in 24 h) or **Rule missing**. Hover for rule name, signal type, severity and monitor state. | `scheduledQueryRules` and `metricAlerts` in `rg-<prefix>-global` + Alerts Management (matched on the alert rule name) |
 | **orders-api** (per region) | Latest revision (flagged *rolling out* until it is the latest ready one), `APP_VERSION`, every `FAULT_*` variable; **Replicas** (now / minimum over the last 15 min) and **Restarts** (max `RestartCount` over 15 min), the same window and aggregation the metric alerts use | Container Apps (ARM) + Azure Monitor metrics |
 | **getOrder policy** | *none*, *rate-limit-by-key 5 / 60 s (S08 injected)*, or *custom operation policy present* | APIM (ARM) |
+| **Global identity** (S10, not per region) | Client-app probe over the last 10 minutes: success % (red at ≥ 50 % failures), last `AuthStage` and HTTP status, last error (truncated), `SecretExpiresInDays` (red at ≤ 14 days); the `app-lab-client-auth-failures` and `app-lab-client-secret-expiring` alerts; the newest Key Vault version of the client secret and whether S10 injected it | `ApiProbe_CL` where `Target == "client-app"`, `scheduledQueryRules` + Alerts Management, Key Vault data plane (metadata only) |
 
 Each S06–S08 card repeats the signals that matter for it (S06: 5xx alert, `getOrder` 5xx %, release and
 `FAULT_ERROR_RATE`; S07: latency alert, p95, `FAULT_LATENCY_MS`; S08: throttled alert, 429 count, policy). The S09 card
 shows the replicas and restarts alerts with the current replica and restart counts, loads the zone table from
-`/api/zones` on demand, and lists the East US 2 components that would not survive a zone loss.
+`/api/zones` on demand, and lists the East US 2 components that would not survive a zone loss. The S10 card shows both
+`app-lab-client-*` alerts, the client-app success % with the last `AuthStage` and secret expiry, and a table of the
+Key Vault versions (newest first, *injected* flag).
 
 Expect a lag: gateway logs reach Log Analytics in 2–5 minutes and the rules evaluate every 5 minutes, so the tiles turn
 red a few minutes before the alert shows *Fired*. Each source is read independently; if one fails, the panel shows the
@@ -342,6 +369,7 @@ the single read action that VM run-command polling needs.
 | **SRE Agent Standard User** | `sre-dr-cus` only | List threads, fire the S03 HTTP trigger |
 | **`<prefix>-scenario-controller-<suffix>`** (custom) | Only the resources the scenarios touch ([below](#custom-role-actions)) | Scenario inject and reset, manual failover and failback |
 | **`<prefix>-scenario-controller-compute-ops-read-<suffix>`** (custom, one action) | Subscription | `Microsoft.Compute/locations/operations/read` only. A VM run command is asynchronous; its result is read from `/subscriptions/<id>/providers/Microsoft.Compute/locations/<region>/operations/<id>`, which ARM authorizes at subscription scope, so a resource-scoped role cannot cover it. Without it, the S06–S08 load start and stop fail with `403` after the command was submitted. Read-only: it exposes the status of Compute operations, not resources. |
+| **Key Vault Secrets Officer** | The one secret `orders-client-secret` in the lab Key Vault (`<vault id>/secrets/<name>`; `azurerm_role_assignment.controller_kv_client_secret`) | S10: list versions, read the good version, write the injected and restored versions. No access to any other secret, and no Microsoft Graph permission |
 | **Orders.Read** (app role, not RBAC) | Orders API app registration | The internet client's authenticated call |
 
 ### Custom role actions
@@ -427,6 +455,7 @@ Terraform sets every setting as an environment variable on the container app (`l
 | `STABILITY_MINUTES` | `15` | Failback step 0 stability window |
 | `ARM_POLL_SECONDS` / `SLOW_POLL_SECONDS` / `PROBE_INTERVAL_SECONDS` | `15` / `45` / `10` | Polling intervals |
 | `ACTORS_JSON` | `{}` | Extra `{"<objectId>": "label"}` actor names for the timeline |
+| `KEY_VAULT_NAME` / `CLIENT_SECRET_NAME` / `CLIENT_APP_ID` | From Terraform (`orders-client-secret` for the name) | S10: the lab Key Vault, the client secret and the client app registration (written into the secret's `contentType`). Without `KEY_VAULT_NAME` the S10 actions fail and the monitor reports the `key vault versions` source as failing |
 
 All other variables (resource names, IPs, endpoints) come from Terraform outputs; their names are listed in
 `backend/src/config.ts`.
@@ -475,9 +504,10 @@ are free. To save money while the lab sits idle, deploy with `-SkipController`; 
 | Action fails with `AuthorizationFailed` | The resource is not in the custom role's assignment list; see [Identity and RBAC](#identity-and-rbac). |
 | In-region monitor tiles are red but the alert still says *Quiet* | Expected for 5–10 minutes: gateway-log ingestion lag plus the 5-minute rule evaluation. |
 | In-region monitor shows *no orders-api calls* during S06–S08 | `lab-load` is not running on the on-prem VM: run **Verify** on the card (it prints the unit status), or the VM is stopped. |
-| In-region monitor shows *Partial data - failing sources: …* | The named read failed (`gateway logs` = Log Analytics query, `app-lab alerts` = alert rules or Alerts Management, `orders-api primary|dr`, `metrics primary|dr` = Azure Monitor metrics for the container app, `apim operation policy`). The other blocks are still current; `GET /api/inregion` shows the error text. |
+| In-region monitor shows *Partial data - failing sources: …* | The named read failed (`gateway logs` = Log Analytics query, `app-lab alerts` = alert rules or Alerts Management, `orders-api primary|dr`, `metrics primary|dr` = Azure Monitor metrics for the container app, `apim operation policy`, `client-app probe` = `ApiProbe_CL` query, `key vault versions` = Key Vault data plane). The other blocks are still current; `GET /api/inregion` shows the error text. |
 | S06 reset restores an unexpected `APP_VERSION` | It uses the newest clean revision in the primary app's history; see [Reset is derived from Azure](#reset-is-derived-from-azure). Set the version by hand with `az containerapp update --set-env-vars APP_VERSION=…` if needed. |
 | S06–S08 action fails with *Run command … was submitted, but its status cannot be read* | The identity lacks `Microsoft.Compute/locations/operations/read` at subscription scope. Apply `azurerm_role_definition.controller_compute_ops_read` and `azurerm_role_assignment.controller_compute_ops_read` (targeted `terraform apply`). The command itself may still have run: check with **Verify**, or `systemctl is-active lab-load` on the VM. |
+| S10 inject or reset fails with `403 Forbidden` from Key Vault | The Key Vault Secrets Officer assignment on the secret is missing or new (RBAC takes a few minutes); check `azurerm_role_assignment.controller_kv_client_secret`. |
 | S08 shows *no operation policy* although one is present | APIM policy GETs content-negotiate: without `Accept: application/json` they return bare XML (with a UTF-8 BOM) instead of the ARM JSON envelope, and `format=rawxml` on a GET does the same. The controller sends `Accept: application/json` on every ARM call; a custom client must do the same. |
 | App does not start after `deploy-controller.ps1` | Check the logs (below); `/healthz` must answer on port 80. |
 

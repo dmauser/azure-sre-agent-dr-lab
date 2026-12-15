@@ -293,3 +293,56 @@ function Get-ZonePosture([hashtable]$Outputs) {
     if ($vm) { $rows.Add([pscustomobject]@{ Region = $vm['loc']; Component = 'Probe VM (simulated on-prem)'; Resource = $Outputs['onprem_vm_name']; Sku = $vm['size']; Zones = (& $fmt @($vm['zones'])); SurvivesZoneLoss = 'no (single VM, test client)' }) }
     return $rows
 }
+
+# ------------------------------------------------------- App identity (S10) ----
+# The orders-client secret lives in Key Vault; the on-prem client-app probe reads the LATEST
+# version every run. Injected versions carry the tag lab-scenario=s10 so reset can find the
+# last good version and re-write it (value, expiry, content type, no tags) - which is exactly
+# what Terraform (azurerm_key_vault_secret.orders_client) expects, so no drift afterwards.
+$script:S10Tag = 'lab-scenario'
+$script:S10TagValue = 's10'
+
+function Get-ClientSecretName([hashtable]$Outputs) {
+    if ($Outputs['client_secret_kv_name']) { return [string]$Outputs['client_secret_kv_name'] }
+    return 'orders-client-secret'
+}
+
+# Versions of the client secret, newest first, with an Injected flag.
+function Get-ClientSecretVersions([hashtable]$Outputs) {
+    $kv = Get-RequiredOutput $Outputs 'key_vault_name'
+    $v = @(Invoke-Az @('keyvault', 'secret', 'list-versions', '--vault-name', $kv, '--name', (Get-ClientSecretName $Outputs)))
+    return @($v | ForEach-Object {
+            $tags = $_['tags']
+            [pscustomobject]@{
+                Version  = ([string]$_['id']).Split('/')[-1]
+                Id       = [string]$_['id']
+                Created  = [datetime]$_['attributes']['created']
+                Expires  = if ($_['attributes']['expires']) { [datetime]$_['attributes']['expires'] } else { $null }
+                Enabled  = [bool]$_['attributes']['enabled']
+                Injected = [bool]($tags -and $tags[$script:S10Tag] -eq $script:S10TagValue)
+            }
+        } | Sort-Object Created -Descending)
+}
+
+# Last N client-app probe rows (stage, status, AADSTS error, secret days left).
+function Get-ClientAppProbe([hashtable]$Outputs, [int]$Minutes = 15, [int]$Take = 8) {
+    $q = @"
+ApiProbe_CL
+| where TimeGenerated > ago(${Minutes}m) and Target == "client-app"
+| top $Take by TimeGenerated desc
+| project TimeGenerated, Status, AuthStage, SecretExpiresInDays, ApimRegion, Error = substring(Error, 0, 120)
+"@
+    return @(Invoke-LawQuery -WorkspaceId (Get-RequiredOutput $Outputs 'law_customer_id') -Query $q -Timespan 'PT2H')
+}
+
+# `az ad ...` talks to Microsoft Graph and rejects --subscription, so it bypasses Invoke-Az.
+function Invoke-AzAd([string[]]$Arguments, [switch]$AllowFail) {
+    $out = & az @Arguments -o json --only-show-errors 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        if ($AllowFail) { return $null }
+        throw "az $($Arguments -join ' ') failed:`n$($out -join "`n")"
+    }
+    $text = (@($out | ForEach-Object { "$_" }) -join "`n").Trim()
+    if (-not $text) { return $null }
+    return $text | ConvertFrom-Json -AsHashtable
+}

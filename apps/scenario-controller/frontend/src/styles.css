@@ -1628,4 +1628,23 @@ h3 {
 }
 .zone-posture .btn {
   align-self: flex-start;
+}.scenario-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.scenario-mode select {
+  font: inherit;
+}
+.mon-identity {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-strong);
+}
+.mon-identity-alerts {
+  gap: 4px;
+}
+.mon-identity-error {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
 }

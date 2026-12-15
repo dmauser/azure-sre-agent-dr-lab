@@ -8,9 +8,10 @@
     - resource groups, both APIM instances (Succeeded), both Container Apps
     - private DNS: api -> primary APIM IP, api-eus2 / api-cus -> the regional IPs
     - on-prem VM: api-probe.timer active, internal call 200 (x-apim-region), anonymous call 401
-    - ApiProbe_CL has rows from the last 10 minutes
+    - ApiProbe_CL has rows from the last 10 minutes; the latest client-app row has AuthStage 'ok' (empty = WARN, ingestion lag)
     - internet path through Front Door: 200 with token, 401 anonymous (unless internet ingress is off)
     - dr-lab-* and app-lab-* alert rules exist, Chaos experiment exists (if enabled), SRE agents exist (if deployed)
+    - Key Vault secret orders-client-secret exists and its newest version has no lab-scenario tag (S10 left behind)
     - no in-region fault left behind: no FAULT_* env vars on either orders-api, no operation-level getOrder policy
     - the "DR Lab - Regional Failover" Azure Monitor workbook exists and has content
     - Scenario Controller (if deployed): /healthz ok with no failing sources, / redirects to Entra sign-in
@@ -39,11 +40,13 @@ function Test-Check([string]$CheckName, [scriptblock]$CheckBlock) {
         $res = & $CheckBlock
         $pass = [bool]$res.pass
         $detail = [string]$res.detail
-    } catch { $pass = $false; $detail = $_.Exception.Message.Split("`n")[0] }
-    $results.Add([pscustomobject]@{ Result = $(if ($pass) { 'PASS' } else { 'FAIL' }); Check = $CheckName; Detail = $detail })
-    if ($pass) { Write-Ok "$CheckName - $detail" } else { Write-Fail "$CheckName - $detail" }
+        $warn = $pass -and [bool]$res.warn
+    } catch { $pass = $false; $warn = $false; $detail = $_.Exception.Message.Split("`n")[0] }
+    $results.Add([pscustomobject]@{ Result = $(if ($warn) { 'WARN' } elseif ($pass) { 'PASS' } else { 'FAIL' }); Check = $CheckName; Detail = $detail })
+    if ($warn) { Write-Warn2 "$CheckName - $detail" } elseif ($pass) { Write-Ok "$CheckName - $detail" } else { Write-Fail "$CheckName - $detail" }
 }
-function New-CheckResult([bool]$Pass, [string]$Detail) { @{ pass = $Pass; detail = $Detail } }
+# -Warn: the check passes but is reported as WARN (does not fail the run).
+function New-CheckResult([bool]$Pass, [string]$Detail, [switch]$Warn) { @{ pass = $Pass; detail = $Detail; warn = [bool]$Warn } }
 
 $app = if ($o['aca_app_name']) { $o['aca_app_name'] } else { 'orders-api' }
 $zone = Get-ZoneName $o
@@ -114,6 +117,21 @@ Test-Check 'ApiProbe_CL rows' {
     $total = ($rows | ForEach-Object { [int]$_['Total'] } | Measure-Object -Sum).Sum
     New-CheckResult ($total -gt 0) "$total rows; $(($rows | ForEach-Object { "$($_['Target'])=$($_['Ok'])/$($_['Total'])" }) -join ', ')"
 }
+Test-Check 'Client app probe (S10 identity)' {
+    $q = @"
+ApiProbe_CL
+| where TimeGenerated > ago(${ProbeMinutes}m) and Target == 'client-app'
+| summarize Total = count(), Ok = countif(Status == 200), arg_max(TimeGenerated, Status, AuthStage, SecretExpiresInDays, Error)
+| where Total > 0
+"@
+    $r = @(Invoke-LawQuery -WorkspaceId (Get-RequiredOutput $o 'law_customer_id') -Query $q -Timespan 'PT1H') | Select-Object -First 1
+    if (-not $r) { return New-CheckResult $false "no client-app rows in the last $ProbeMinutes min (client-probe.timer on the VM?)" }
+    $stage = [string]$r['AuthStage']
+    $detail = "$($r['Ok'])/$($r['Total']) ok; latest status=$($r['Status']) AuthStage=$(if ($stage) { $stage } else { '<empty>' }) SecretExpiresInDays=$($r['SecretExpiresInDays'])"
+    # Empty AuthStage = the new column is not populated yet (DCR propagation lag after deploy): warn, do not fail.
+    if (-not $stage) { return New-CheckResult ([int]$r['Status'] -eq 200) "$detail (AuthStage not ingested yet)" -Warn }
+    New-CheckResult ($stage -eq 'ok') $(if ($stage -eq 'ok') { $detail } else { "$detail; $(([string]$r['Error']).Substring(0, [Math]::Min(160, ([string]$r['Error']).Length)))" })
+}
 
 if (-not $SkipInternet -and $o['frontdoor_endpoint_hostname']) {
     Write-Step 'Internet path (Front Door)'
@@ -143,8 +161,21 @@ Test-Check 'dr-lab-* alert rules' {
 }
 Test-Check 'app-lab-* in-region alert rules' {
     # 6 log-search rules (5xx/latency/429 x 2 regions) + 3 Container Apps metric rules (restarts x 2, replicas primary)
+    # + 2 global identity rules (app-lab-client-auth-failures, app-lab-client-secret-expiring)
     $app = @($script:alertNames | Where-Object { $_ -like 'app-lab-*' })
-    New-CheckResult ($app.Count -ge 9) "$($app.Count): $($app -join ', ')"
+    New-CheckResult ($app.Count -ge 11) "$($app.Count): $($app -join ', ')"
+}
+if ($o['key_vault_name']) {
+    Test-Check 'Key Vault client secret (no S10 injection)' {
+        $kv = $o['key_vault_name']
+        $name = if ($o['client_secret_kv_name']) { $o['client_secret_kv_name'] } else { 'orders-client-secret' }
+        $v = @(Invoke-Az @('keyvault', 'secret', 'list-versions', '--vault-name', $kv, '--name', $name, '--query', '[].{id:id,created:attributes.created,enabled:attributes.enabled,expires:attributes.expires,tags:tags}'))
+        if (-not $v.Count) { return New-CheckResult $false "$kv/$name not found" }
+        $newest = $v | Sort-Object { [datetime]$_['created'] } -Descending | Select-Object -First 1
+        $tags = if ($newest['tags']) { $newest['tags'] } else { @{} }
+        $injected = $tags.ContainsKey('lab-scenario')
+        New-CheckResult (-not $injected) "$kv/$name $($v.Count) version(s); newest $(($newest['id'] -split '/')[-1]) created $($newest['created']) expires $($newest['expires'])$(if ($injected) { "; tag lab-scenario=$($tags['lab-scenario']) - run scenarios/s10-app-identity-failure/reset.ps1" })"
+    }
 }
 if ($o['chaos_experiment_id']) {
     Test-Check 'Chaos experiment' {

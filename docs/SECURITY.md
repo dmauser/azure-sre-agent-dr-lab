@@ -36,7 +36,8 @@ shortcuts must **not** be copied into production and what to do instead.
 | Failover decision | False failover on noisy signal | ≥ 2 independent signals, human approval per write, missing telemetry never counts as a signal | Human approves a wrong proposal |
 | Agents | Prompt injection via incident text or HTTP-trigger payload | Read-only roles by default; Review mode; no network write roles; trigger payload treated as data | An approver accepting an unexpected action |
 | Telemetry | Spoofed probe rows / Service Health rows | DCR ingestion requires *Monitoring Metrics Publisher* on the DCR (VM identity + deployer only) | The deployer can inject rows (by design: S02) |
-| Terraform state | Disclosure | Local state, git-ignored | State contains the client secret and connection strings |
+| Terraform state | Disclosure | Local state, git-ignored | State contains the client secret (also stored in Key Vault since S10, but **still in state**) and connection strings |
+| `orders-client` secret in Key Vault | Read or overwrite of the credential | RBAC on the **single secret**: VM identity *Secrets User* (read), controller *Secrets Officer* (S10 inject/reset); agents only *Key Vault Reader* (metadata, never values) | The deployer and the controller can write a bad version — by design, that is S10 |
 | Scenario Controller (public web app) | Anonymous use of the scenario buttons | Container Apps built-in auth with Entra ID; every route except `/healthz` redirects to sign-in. Optional user allow-list (`controller_allowed_user_object_ids`). Actions are logged with the signed-in user. Least-privilege identity ([Scenario Controller](#scenario-controller)) | Any user in the tenant can sign in unless the allow-list is set |
 
 Out of scope: denial of service against Front Door, compromise of the deployer's workstation, supply-chain attacks on
@@ -90,14 +91,14 @@ flowchart LR
 
 | Principal | Type | Roles (scope) | Purpose |
 |---|---|---|---|
-| Deployer | User | Owner/Contributor + User Access Administrator (subscription); Entra *Application Developer* or equivalent | Terraform, scripts |
+| Deployer | User | Owner/Contributor + User Access Administrator (subscription); Entra *Application Developer* or equivalent (owner of the lab apps); *Key Vault Certificates Officer* and *Key Vault Secrets Officer* (lab Key Vault) | Terraform, scripts; writes `orders-client-secret`; S10 inject/reset (including `CredentialRevoked`, which needs Graph rights on the app) |
 | `drlab-orders-api-<s>` | Entra app | Exposes app role `Orders.Read`; identifier URI `api://<client id>` | Token audience |
-| `drlab-orders-client-<s>` | Entra app + **client secret** | `Orders.Read` | `scripts/call-api.ps1` (internet path) |
-| VM managed identity | User-assigned | `Orders.Read`; *Monitoring Metrics Publisher* on the DCR | Probe + ingestion, no secrets on the VM |
+| `drlab-orders-client-<s>` | Entra app + **client secret** | `Orders.Read` | Client-app probe (S10) and `scripts/call-api.ps1` (internet path) |
+| VM managed identity | User-assigned | `Orders.Read`; *Monitoring Metrics Publisher* on the DCR; *Key Vault Secrets User* on the secret `orders-client-secret` only | Probes + ingestion; reads the client secret for the client-app probe (never written to disk) |
 | APIM system identities | System-assigned | *Key Vault Secrets User* (or certificate get) | Custom-domain certificate |
-| `sre-ops-eus2`, `sre-dr-cus` | UAMI + system identity | Reader, Monitoring Reader, Log Analytics Reader on the 4 lab RGs | Investigation |
+| `sre-ops-eus2`, `sre-dr-cus` | UAMI + system identity | Reader, Monitoring Reader, Log Analytics Reader on the 4 lab RGs; *Key Vault Reader* on the lab Key Vault | Investigation; S10: secret **metadata** (versions, created, expiry, tags), never values |
 | Same, after `enable-sre-remediation.ps1` | UAMI | Private DNS Zone Contributor (zone); API Management Service Contributor (DR APIM); Contributor (DR Container App; primary Container App = ops only); CDN Profile Contributor (Front Door = DR only) | Approved failover steps |
-| `id-drlab-controller-<s>` | User-assigned | AcrPull (controller ACR); Reader (5 lab RGs); Log Analytics Reader (workspace); Monitoring Metrics Publisher (DCR); SRE Agent Standard User (`sre-dr-cus`); custom `drlab-scenario-controller-<s>` on the resources the scenarios touch; app role `Orders.Read` | Scenario Controller ([below](#scenario-controller)) |
+| `id-drlab-controller-<s>` | User-assigned | AcrPull (controller ACR); Reader (5 lab RGs); Log Analytics Reader (workspace); Monitoring Metrics Publisher (DCR); SRE Agent Standard User (`sre-dr-cus`); custom `drlab-scenario-controller-<s>` on the resources the scenarios touch; *Key Vault Secrets Officer* on the secret `orders-client-secret` only; app role `Orders.Read` | Scenario Controller ([below](#scenario-controller)); S10 `BadRotation` / `Expiring` inject and reset |
 | `drlab-scenario-controller-<s>` | Entra app + **client secret** | Graph `User.Read` (sign-in only) | Easy Auth sign-in for the controller |
 
 Principles:
@@ -116,7 +117,7 @@ Principles:
 
 | Secret | Where it exists | How it is handled | Production |
 |---|---|---|---|
-| Client secret of `drlab-orders-client-<s>` | Entra, Terraform state, Terraform output (sensitive) | Read by `call-api.ps1` from `terraform output`; never printed | Certificate credential or workload identity federation |
+| Client secret of `drlab-orders-client-<s>` | Entra, **Key Vault** (`orders-client-secret`, expiry = Entra end date), Terraform state, Terraform output (sensitive) | Written to Key Vault by Terraform; the client-app probe reads the newest version on every run (VM identity, never on disk); `call-api.ps1` still reads it from `terraform output`; never printed. **Still in Terraform state** — Key Vault is an additional copy, not a replacement | Certificate credential or workload identity federation; if a secret is unavoidable, create it outside Terraform so it never lands in state |
 | TLS private key (`api.contoso.internal`) | Key Vault | Generated in Key Vault, never exported; APIM reads it with its identity | Enterprise/private CA issued, auto-renewed |
 | App Insights connection string | Terraform state, Container App env | Not a secret in the strict sense, but treat as sensitive | Key Vault reference / managed identity auth |
 | API tokens | Memory only | IMDS (VM) or client credentials; never written to disk or logs | Same |
@@ -153,8 +154,8 @@ distribute the **root**, so renewals are transparent. The DR readiness task warn
 | `sre-dr-cus` (default) | Read everything in the 4 lab RGs; query Log Analytics; run read-only `az` | Any write |
 | `sre-dr-cus` (+ remediation) | Update the `api` A record; scale the DR Container App; change the DR APIM SKU; enable/disable Front Door origins | Delete DNS records/zones/links (instructions), NSGs, peerings, App Gateways, primary resources |
 | `sre-ops-eus2` (+ remediation) | Scale/update the primary and DR Container Apps; DNS record update; DR APIM | Front Door, network |
-| Scenario scripts | Add/remove the named fault NSG rules; toggle on-prem↔primary peerings; ingest simulated rows; change DR `APP_VERSION`; call the HTTP trigger | Anything outside the lab RGs |
-| Scenario Controller | The same writes as the scenario scripts (fault NSG rules, peerings, Chaos start/cancel, DNS `api` record, Front Door origins, DR and primary orders-api, primary APIM `getOrder` operation policy, on-prem VM run command for the load generator) through a custom role assigned only on those resources; ingest simulated rows; fire the HTTP trigger | APIM SKU/scale/settings (only operation policies on the primary APIM), Key Vault, agent configuration, anything outside the lab resources |
+| Scenario scripts | Add/remove the named fault NSG rules; toggle on-prem↔primary peerings; ingest simulated rows; change DR `APP_VERSION`; call the HTTP trigger; S10: write tagged versions of `orders-client-secret`, delete/re-create the `orders-client` credential (deployer's Graph rights) | Anything outside the lab RGs and the lab Entra apps |
+| Scenario Controller | The same writes as the scenario scripts (fault NSG rules, peerings, Chaos start/cancel, DNS `api` record, Front Door origins, DR and primary orders-api, primary APIM `getOrder` operation policy, on-prem VM run command for the load generator) through a custom role assigned only on those resources; ingest simulated rows; fire the HTTP trigger; write versions of the one Key Vault secret `orders-client-secret` (S10) | APIM SKU/scale/settings (only operation policies on the primary APIM), other Key Vault secrets and certificates, Entra app credentials (no Graph rights — S10 `CredentialRevoked` is CLI-only), agent configuration, anything outside the lab resources |
 | `destroy-lab.ps1` | Delete the 4 lab RGs and `rg-<prefix>-control-cus`, the Entra apps and the controller custom role, purge soft-deleted Key Vault/APIM | Other resources (it matches the lab prefix/suffix only) |
 
 Every Azure write the agents make shows up in the Activity Log under their managed identity.
@@ -171,8 +172,8 @@ is the only way in and its identity can do no more than the scenario scripts.
 | Authentication | Container Apps built-in auth (Easy Auth) with Microsoft Entra ID, `unauthenticatedClientAction = RedirectToLoginPage`. Unauthenticated `/` and `/api/*` return 302 to `login.microsoftonline.com`. Single-tenant app registration, v2 issuer, HTTPS only. |
 | Authorisation | Any user in the tenant by default. Set `controller_allowed_user_object_ids` to require app assignment and allow only listed users. |
 | Anonymous surface | `/healthz` only: health booleans, the names of failing sources and the probe mode; no lab data. |
-| Azure access | User-assigned identity, no secrets in the app. Reads are scoped to the lab RGs. Writes use the custom role `drlab-scenario-controller-<s>`, assigned only on the DNS zone, Front Door profile, DR and primary orders-api and their environments, the primary APIM (operation policies only), the on-prem VM (run command), the two primary NSGs, the primary and on-prem VNets, and the Chaos experiment. The only subscription-scope grant is the single-action, read-only custom role `drlab-scenario-controller-compute-ops-read-<s>` (`Microsoft.Compute/locations/operations/read`), which ARM requires to read the result of the asynchronous VM run command (S06–S08 load generator). The in-region monitor (`GET /api/inregion`) is read-only and needs **no extra role**: alert rules and alerts come from *Reader* on `rg-<prefix>-global`, `ApiManagementGatewayLogs` from *Log Analytics Reader* on the workspace, and the orders-api revisions and the `getOrder` policy from *Reader* and the existing custom-role read actions. |
-| State | The controller stores no scenario state. Resets derive the baseline from Azure (revision history, operation policy), so a restart cannot leave a fault behind or restore a stale value. |
+| Azure access | User-assigned identity, no secrets in the app. Reads are scoped to the lab RGs. Writes use the custom role `drlab-scenario-controller-<s>`, assigned only on the DNS zone, Front Door profile, DR and primary orders-api and their environments, the primary APIM (operation policies only), the on-prem VM (run command), the two primary NSGs, the primary and on-prem VNets, and the Chaos experiment. The only subscription-scope grant is the single-action, read-only custom role `drlab-scenario-controller-compute-ops-read-<s>` (`Microsoft.Compute/locations/operations/read`), which ARM requires to read the result of the asynchronous VM run command (S06–S08 load generator). The in-region monitor (`GET /api/inregion`) is read-only and needs **no extra role**: alert rules and alerts come from *Reader* on `rg-<prefix>-global`, `ApiManagementGatewayLogs` from *Log Analytics Reader* on the workspace, and the orders-api revisions and the `getOrder` policy from *Reader* and the existing custom-role read actions. S10 adds one data-plane grant: *Key Vault Secrets Officer* scoped to the single secret `orders-client-secret`, so the controller can write and restore its versions (`BadRotation`, `Expiring`); it has no Microsoft Graph permission, so it cannot touch the Entra credential. |
+| State | The controller stores no scenario state. Resets derive the baseline from Azure (revision history, operation policy, the newest untagged Key Vault version), so a restart cannot leave a fault behind or restore a stale value. |
 | Guard rails | Confirmation dialog on every action; one action at a time; manual failover/failback labelled as the fallback to the agents; failback refuses to run while East US 2 has active faults; no APIM SKU change from the UI. |
 | Audit | Every action is written to the container log (Log Analytics) with the signed-in user. Azure writes appear in the Activity Log under the controller identity, labelled *Scenario Controller* on its own timeline. |
 | Supply chain | Image built from this repository in the lab's own ACR (`az acr build`), pulled with the managed identity (no admin user). |
@@ -345,6 +346,10 @@ or a firewall with UDRs.
 ### L-10 · Entra ID and API policy
 
 - Replace the client secret with a certificate credential or workload identity federation.
+- If a secret must stay: keep it in Key Vault only (not in IaC state), rotate **with overlap** (add the new credential,
+  update consumers, then remove the old one), alert on Key Vault `SecretNearExpiry` Event Grid events, stream Entra
+  sign-in logs (`AADServicePrincipalSignInLogs`) to Log Analytics, and grant the ops agent Graph
+  `Application.Read.All` so it can see credential end dates. See [scenario 10](scenarios/10-app-identity-failure.md#production-guidance).
 - Add per-caller throttling: `validate-jwt … output-token-variable-name="jwt"` + `rate-limit-by-key` on the `appid` claim.
 - Add `forward-request timeout` and a `retry` on 5xx in the API policy.
 
@@ -357,6 +362,8 @@ failover never depends on a single registry region or a mutable tag.
 
 Use a remote backend in a storage account with GRS (or in a third region) so the state survives a regional outage.
 Never commit `terraform.tfstate`, `tfplan` or `apply.log` — they contain the client secret and connection strings.
+Storing the client secret in Key Vault (S10) does not remove it from state: Terraform creates both the Entra
+credential and the vault secret, so the value is in state twice.
 
 ### L-13 · Health endpoints
 
@@ -378,7 +385,8 @@ experiment resource is unavailable too — expected and harmless.
 - Grant remediation roles only for the demo (`./scripts/enable-sre-remediation.ps1`) and revoke afterwards (`-Remove`).
 - Keep both agents in **Review** mode. Review the Activity Log for writes by the agent identities after each demo.
 - Do not paste real incident data, customer names or credentials into the agents or the HTTP trigger.
-- Rotate or delete the client secret after the lab (`destroy-lab.ps1` removes the Entra apps).
+- Rotate or delete the client secret after the lab (`destroy-lab.ps1` removes the Entra apps and the Key Vault).
+- After S10, run its `reset.ps1` (or check that the newest `orders-client-secret` version has no `lab-scenario` tag).
 
 ## Reporting a problem
 

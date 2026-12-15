@@ -1,8 +1,9 @@
 /**
- * Scenario actions (S01-S09 inject / verify / reset) and the manual
+ * Scenario actions (S01-S10 inject / verify / reset) and the manual
  * failover / failback fallback. Each one reimplements the matching PowerShell
- * script under scenarios/ and scripts/ through Azure Resource Manager and the
- * Logs Ingestion API, using the controller's managed identity.
+ * script under scenarios/ and scripts/ through Azure Resource Manager, the
+ * Logs Ingestion API and (S10) the Key Vault data plane, using the controller's
+ * managed identity.
  *
  * Guardrails: one action at a time, every action is logged with the signed-in
  * user, and APIM SKU promotion is intentionally NOT available from the UI.
@@ -45,11 +46,33 @@ import {
   zonePosture,
   zoneTable,
 } from './inregion.js';
-import { type AlertKind, readGatewayHealth, ruleName } from './monitor.js';
+import { type AlertKind, IDENTITY_KINDS, identityRuleName, readGatewayHealth, ruleName } from './monitor.js';
+import {
+  EXPIRING_DAYS,
+  type S10Mode,
+  S10_TAG,
+  S10_TAG_VALUE,
+  injectSecret,
+  listSecretVersions,
+  readClientProbeRows,
+  resetSecret,
+  secretLabel,
+} from './identity.js';
 import type { ActionRecord, Snapshot } from './types.js';
 
 type Logger = (level: ActionRecord['log'][number]['level'], message: string) => void;
-type Step = (say: Logger, snapshot: () => Snapshot | undefined) => Promise<boolean>;
+type Step = (say: Logger, snapshot: () => Snapshot | undefined, options: ActionOptions) => Promise<boolean>;
+
+export interface ActionOptions {
+  /** Inject mode, for scenarios that declare `modes` (S10). */
+  mode?: string;
+}
+
+export interface ScenarioMode {
+  id: string;
+  label: string;
+  description: string;
+}
 
 export interface ScenarioDef {
   id: string;
@@ -58,7 +81,7 @@ export interface ScenarioDef {
   story: string;
   expected: string;
   severity: 'major' | 'medium' | 'minor';
-  /** 'failover' = regional DR drills (S01-S05, DR agent); 'in-region' = fixed in place by the ops agent (S06-S09). */
+  /** 'failover' = regional DR drills (S01-S05, DR agent); 'in-region' = fixed in place by the ops agent (S06-S10). */
   group?: 'failover' | 'in-region';
   owner?: string;
   alert?: string;
@@ -68,6 +91,10 @@ export interface ScenarioDef {
   prompt?: string;
   /** Inject changes nothing in Azure. */
   noFault?: boolean;
+  /** Inject modes the controller supports; the first one is the default. */
+  modes?: ScenarioMode[];
+  /** Variants that exist only as CLI scripts (shown on the card, never run from the UI). */
+  cliOnly?: string;
   inject: Step;
   verify: Step;
   reset: Step;
@@ -357,6 +384,105 @@ async function s08Reset(say: Logger): Promise<boolean> {
   return true;
 }
 
+// ------------------------------------------------------------------ S10 app registration failure (global identity)
+
+const S10_MODE_INFO: ScenarioMode[] = [
+  {
+    id: 'BadRotation',
+    label: 'Bad rotation',
+    description: 'A "rotation" writes a WRONG value as the newest Key Vault version. Entra rejects it (AADSTS7000215) and the client app stops working.',
+  },
+  {
+    id: 'Expiring',
+    label: `Expiring (${EXPIRING_DAYS} days)`,
+    description: `Same value, but the newest version now expires in ${EXPIRING_DAYS} days. Calls keep working; the expiry alert asks for a rotation.`,
+  },
+];
+const S10_CLI_ONLY =
+  'CredentialRevoked (delete the secret from the app registration in Entra ID) needs Microsoft Graph and Terraform: CLI only - scenarios\\s10-app-identity-failure\\inject.ps1 -Mode CredentialRevoked (reset.ps1 re-issues it).';
+const clientAlert = (kind: (typeof IDENTITY_KINDS)[number]) => identityRuleName(kind);
+
+async function showSecretVersions(say: Logger, take = 5): Promise<void> {
+  const versions = await listSecretVersions();
+  say('info', `Key Vault ${secretLabel()} - ${versions.length} version(s), newest first (metadata only):`);
+  for (const v of versions.slice(0, take))
+    say(
+      v.injected ? 'warn' : 'info',
+      `  ${v.version.slice(0, 12)}  created ${v.created}  expires ${v.expires ?? 'never'}  ${v.enabled ? 'enabled' : 'disabled'}${v.injected ? `  INJECTED (${S10_TAG}=${S10_TAG_VALUE})` : ''}`,
+    );
+}
+
+async function showClientProbe(say: Logger, minutes = 15): Promise<void> {
+  const rows = await readClientProbeRows(minutes);
+  if (!rows.length) {
+    say('warn', `No client-app probe rows in ${minutes} min (probe runs every 30 s; ingestion lag 2-5 min).`);
+    return;
+  }
+  say('info', `Client-app probe (ApiProbe_CL Target=client-app, last ${minutes} min, newest first):`);
+  for (const r of rows)
+    say(
+      r.authStage === 'ok' ? 'info' : 'warn',
+      `  ${r.at}  ${r.status}  stage=${r.authStage || '?'}  secretDays=${r.secretExpiresInDays ?? '?'}  ${r.apimRegion || '-'}${r.error ? `  ${r.error}` : ''}`,
+    );
+  const last = rows[0]!;
+  if (last.authStage === 'ok') say('ok', `Latest run OK (secret expires in ${last.secretExpiresInDays ?? '?'} days)`);
+  else say('warn', `Latest run failed at stage '${last.authStage}'`);
+}
+
+async function s10Inject(say: Logger, mode: S10Mode): Promise<boolean> {
+  say('info', `Mode ${mode}. ${S10_MODE_INFO.find((m) => m.id === mode)?.description ?? ''}`);
+  const r = await injectSecret(mode);
+  say('info', `Last good version: ${r.good.version} (expires ${r.good.expires ?? 'never'})`);
+  if (mode === 'BadRotation') {
+    say('ok', `New version ${r.newVersion} of ${secretLabel()} written with a WRONG value (tagged ${S10_TAG}=${S10_TAG_VALUE}, expiry kept: ${r.expires ?? 'none'})`);
+    say('info', `Expect ${clientAlert('client-auth-failures')} (Sev2) in ~3-6 min: AuthStage=token, AADSTS7000215.`);
+  } else {
+    say('ok', `${secretLabel()} now expires ${r.expires} (same value, new version ${r.newVersion} tagged ${S10_TAG}=${S10_TAG_VALUE})`);
+    say('info', `Expect ${clientAlert('client-secret-expiring')} (Sev3) in ~5-15 min; calls keep working.`);
+  }
+  say('info', 'Managed-identity probes (internal/internet) are unaffected: they use the VM identity, not this app registration.');
+  return true;
+}
+
+async function s10Reset(say: Logger): Promise<boolean> {
+  const r = await resetSecret();
+  if (r.action === 'rolled-back')
+    say('ok', `Rolled back: last good version ${r.good.version} re-written as the newest (untagged) version ${r.newVersion} (expires ${r.expires ?? 'never'})`);
+  else say('ok', `Newest version ${r.newest.version} of ${secretLabel()} is not an injected one (expires ${r.newest.expires ?? 'never'}) - nothing to roll back`);
+  try {
+    const last = (await readClientProbeRows(10, 1))[0];
+    if (last && last.authStage !== 'ok' && r.action === 'clean')
+      say('warn', `Client-app probe still failing at stage '${last.authStage}' (${last.error}). If CredentialRevoked was injected from the CLI, run scenarios\\s10-app-identity-failure\\reset.ps1 (Graph + targeted terraform apply).`);
+  } catch (error) {
+    say('warn', `Client-app probe unavailable: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  say('info', 'The client-app probe reads the newest version on every run; expect AuthStage=ok within ~2 minutes and the app-lab-client-* alerts to resolve.');
+  return true;
+}
+
+async function s10Verify(say: Logger, snap: Snapshot | undefined): Promise<boolean> {
+  await showClientProbe(say);
+  await showSecretVersions(say);
+  const internal = snap?.clients.internal.last;
+  const internet = snap?.clients.internet.last;
+  const mi = check(
+    say,
+    internal?.status === 200 && internet?.status === 200,
+    `Managed-identity probes green (internal ${internal?.status} from ${internal?.apimRegion || 'n/a'}, internet ${internet?.status} from ${internet?.apimRegion || 'n/a'}) - identity is global, NOT a regional outage`,
+    `Managed-identity probes: internal ${internal?.status ?? 'n/a'}, internet ${internet?.status ?? 'n/a'} (should stay green during S10)`,
+  );
+  const [appAlerts, drAlerts] = await Promise.all([readAlerts(config.appAlertPrefix), readAlerts(config.drAlertPrefix)]);
+  const firedClient = appAlerts.filter((a) => a.condition === 'Fired' && IDENTITY_KINDS.some((k) => a.name.toLowerCase() === clientAlert(k).toLowerCase()));
+  for (const a of firedClient) say('info', `Fired: ${a.name} (${a.severity}, ${a.state}) at ${a.firedAt}`);
+  const firedDr = drAlerts.filter((a) => a.condition === 'Fired');
+  const r = [
+    check(say, firedClient.length > 0, `${firedClient.length} app-lab-client-* alert(s) fired`, 'No app-lab-client-* alert yet (evaluation window + ingestion lag: ~3-6 min for auth failures, ~5-15 min for expiry)'),
+    check(say, firedDr.length === 0, 'No dr-lab-* alert fired (expected: failing over would not fix identity)', `dr-lab-* alerts fired: ${firedDr.map((a) => a.name).join(', ')} - an identity failure must NOT trip DR alerts`),
+    check(say, snap?.dns.target === 'primary', 'DNS still on East US 2 (no failover)', `DNS target ${snap?.dns.target ?? 'unknown'}`),
+  ];
+  return r.every(Boolean) && mi;
+}
+
 // ------------------------------------------------------------------ scenarios
 
 export const scenarios: ScenarioDef[] = [
@@ -564,6 +690,25 @@ export const scenarios: ScenarioDef[] = [
       return true;
     },
   },
+  {
+    id: 's10',
+    title: 'S10 · App registration failure (global identity)',
+    summary: 'The orders-client app registration stops working (bad secret rotation) or its secret is about to expire. Identity is tenant-global.',
+    story: 'Not regional: both APIM regions validate the same Entra tokens, so failing over would fail identically. Fix the credential.',
+    expected:
+      'Ops agent sees AuthStage=token + the AADSTS code in ApiProbe_CL, the managed-identity probes green in both regions and the recent Key Vault version, and recommends rolling back or rotating properly. No failover.',
+    severity: 'medium',
+    group: 'in-region',
+    owner: 'sre-ops-eus2',
+    alert: `${clientAlert('client-auth-failures')} (Sev2) · ${clientAlert('client-secret-expiring')} (Sev3)`,
+    agentAction: 'Query the client-app probe (AuthStage, AADSTS code), list the Key Vault versions and tags (metadata), conclude identity is global and propose a rollback or a proper rotation.',
+    drStance: 'Stays out - Entra ID is global; the DR region validates the same tokens.',
+    modes: S10_MODE_INFO,
+    cliOnly: S10_CLI_ONLY,
+    inject: (say, _snap, options) => s10Inject(say, (options.mode as S10Mode | undefined) ?? 'BadRotation'),
+    verify: async (say, snap) => s10Verify(say, snap()),
+    reset: (say) => s10Reset(say),
+  },
 ];
 
 // ------------------------------------------------------------------ manual fallback
@@ -633,17 +778,23 @@ export function actionHistory(): ActionRecord[] {
 export class BusyError extends Error {}
 export class NotFoundError extends Error {}
 
-export function startAction(name: string, user: string, snapshot: () => Snapshot | undefined): ActionRecord {
+export function startAction(name: string, user: string, snapshot: () => Snapshot | undefined, options: ActionOptions = {}): ActionRecord {
   let step: Step | undefined;
+  let mode: string | undefined;
   const [kind, id, verb] = name.split(':');
   if (kind === 'scenario') {
     const def = scenarios.find((s) => s.id === id);
     if (def && (verb === 'inject' || verb === 'verify' || verb === 'reset')) step = def[verb];
+    if (def && verb === 'inject' && def.modes?.length) {
+      mode = options.mode ?? def.modes[0]!.id;
+      if (!def.modes.some((m) => m.id === mode))
+        throw Object.assign(new Error(`Unsupported mode ${mode} for ${id} - use ${def.modes.map((m) => m.id).join(' or ')}${def.cliOnly ? `. ${def.cliOnly}` : ''}`), { status: 400 });
+    }
   } else if (kind === 'manual' && (id === 'failover' || id === 'failback')) step = manual[id];
   if (!step) throw new NotFoundError(`Unknown action ${name}`);
   if (running) throw new BusyError(`${running.action} is still running`);
 
-  const record: ActionRecord = { id: randomUUID(), action: name, user, startedAt: new Date().toISOString(), log: [] };
+  const record: ActionRecord = { id: randomUUID(), action: name, ...(mode ? { mode } : {}), user, startedAt: new Date().toISOString(), log: [] };
   const say: Logger = (level, message) => {
     record.log.push({ at: new Date().toISOString(), level, message });
     log.info('action', { action: name, user, level, message });
@@ -653,7 +804,7 @@ export function startAction(name: string, user: string, snapshot: () => Snapshot
   if (verb !== 'verify') noteControllerUser(user);
   running = record;
 
-  void step(say, snapshot)
+  void step(say, snapshot, { mode })
     .then((ok) => {
       record.ok = ok;
     })

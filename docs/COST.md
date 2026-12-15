@@ -96,6 +96,11 @@ Notes:
 - **In-region load generator** (S06–S08): a transient systemd unit (`lab-load`) on the existing probe VM making ~2
   calls/s for 30 minutes per scenario. No new resources; the extra APIM/Container Apps requests and gateway-log
   ingestion (a few MB per run) are negligible.
+- **S10 client-app probe and identity alerts**: negligible, ≈ **$5/month** in total and not included above. The probe
+  reads one Key Vault secret every 30 s (≈ 88,000 operations/month at $0.03 per 10,000 ≈ $0.26), writes a small
+  `ApiProbe_CL` row per run (≈ 1.5 MB/day), and adds two log alerts: `app-lab-client-auth-failures` (1-min, ≈ $3/month)
+  and `app-lab-client-secret-expiring` (5-min, ≈ $1.50/month). Entra token requests and the role assignments are free;
+  injecting S10 only adds a Key Vault secret version.
 - **APIM Premium promotion** (optional step of the failover runbook): Premium unit $3.829/hour while promoted.
 - Internet ingress (`-SkipInternet` removes it): AGW ×2 + 2 public IPs + Front Door + availability test ≈ **$399/month**.
 

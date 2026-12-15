@@ -1,5 +1,5 @@
 {
-  "$comment": "Incident response plans (Azure Monitor incident platform) per agent. Applied by scripts/configure-sre-agent.ps1: filters listed here are created/updated; every other filter on that agent (including the default 'quickstart' plan) is deleted. {{...}} placeholders are replaced from Terraform outputs. The ops agent owns in-region application incidents (app-lab-* alerts: 5xx, latency, throttling, replica restarts or replicas below the floor in one region) that are fixed in place without failover; in production its incidents can also come from ServiceNow.",
+  "$comment": "Incident response plans (Azure Monitor incident platform) per agent. Applied by scripts/configure-sre-agent.ps1: filters listed here are created/updated; every other filter on that agent (including the default 'quickstart' plan) is deleted. {{...}} placeholders are replaced from Terraform outputs. The ops agent owns in-region application incidents (app-lab-* alerts: 5xx, latency, throttling, replica restarts or replicas below the floor in one region, plus the global app-lab-client-* identity alerts) that are fixed in place without failover; in production its incidents can also come from ServiceNow.",
   "dr": [
     {
       "name": "dr-lab-regional",
@@ -18,7 +18,7 @@
   "ops": [
     {
       "name": "app-lab-inregion",
-      "description": "All app-lab-* Azure Monitor alerts (Sev2/Sev3): Orders API 5xx, latency and throttling seen in one region's API Management gateway logs, plus orders-api replica restarts (crash loop) and primary replicas below the floor (Container Apps metrics). Fixed in place (rollback, restart, policy fix, restore minReplicas) - never a failover.",
+      "description": "All app-lab-* Azure Monitor alerts (Sev2/Sev3): Orders API 5xx, latency and throttling seen in one region's API Management gateway logs, plus orders-api replica restarts (crash loop) and primary replicas below the floor (Container Apps metrics), plus the global identity alerts app-lab-client-* (orders-client app registration: client-credentials failures from the client-app probe, Key Vault client secret expiring). Fixed in place (rollback, restart, policy fix, restore minReplicas, Key Vault secret rollback or proper credential rotation) - never a failover.",
       "titleContains": "app-lab-",
       "priorities": [ "Sev2", "Sev3" ],
       "handlingAgent": "app-incident-investigator",

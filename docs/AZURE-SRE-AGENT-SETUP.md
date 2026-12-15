@@ -79,6 +79,11 @@ Both identities (UAMI and system) of both agents get, on all four resource group
 | Monitoring Reader | Alerts, metrics, Front Door/App Gateway health |
 | Log Analytics Reader | `ApiProbe_CL`, `SimulatedServiceHealth_CL`, App Insights, APIM gateway logs |
 | `drlab-sre-network-diagnostics-<suffix>` (custom, primary + DR RGs only) | `az network application-gateway show-backend-health`. Live backend health is a POST action (`applicationGateways/backendhealth/action`) that no built-in reader role includes. It only runs probes and changes nothing. Terraform `azurerm_role_definition.sre_network_diagnostics` |
+| Key Vault Reader (lab Key Vault only) | S10: secret **metadata** of `orders-client-secret` — versions, created, expiry, tags — to investigate client-app auth failures. Never secret values. Terraform `azurerm_role_assignment.sre_kv_reader` |
+
+The agents have **no Microsoft Graph permission**, so they cannot list Entra app credentials or their end dates; in S10
+they infer from the `AADSTS` code and the Key Vault history (see
+[scenario 10 → Production guidance](scenarios/10-app-identity-failure.md#production-guidance) for `Application.Read.All`).
 
 **No write role is granted by default.** `scripts/enable-sre-remediation.ps1` adds least-privilege write roles
 ([section 8](#8-enabling-remediation-optional)).

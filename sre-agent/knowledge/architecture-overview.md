@@ -18,10 +18,12 @@ description: Architecture of the Contoso Orders API regional failover lab - comp
 
 Global (resource group `rg-drlab-global`, Central US): private DNS zone `contoso.internal` linked to both regional
 VNets, Azure Front Door Standard, Log Analytics + App Insights, DCE/DCR for the custom tables, Key Vault with the
-gateway TLS certificate, all `dr-lab-*` (regional) and `app-lab-*` (in-region) alert rules.
+gateway TLS certificate and the orders-client secret `orders-client-secret`, all `dr-lab-*` (regional), `app-lab-*`
+(in-region) and `app-lab-client-*` (global identity) alert rules.
 
 Simulated on-premises (`rg-drlab-onprem`, West US 3): `vnet-drlab-onprem` 10.0.0.0/16 peered to both regions (stands
-in for ExpressRoute/VPN), Ubuntu VM `vm-drlab-onprem` running the synthetic probe every 30 s.
+in for ExpressRoute/VPN), Ubuntu VM `vm-drlab-onprem` running the synthetic probe (`internal`/`internet`) and the
+client-app probe (app registration end to end) every 30 s.
 
 ## Request paths
 
@@ -73,6 +75,26 @@ Not every bad signal is a regional event. Front Door, App Gateway and the deep h
 | orders-api replica restarting 3+ times in 15 min (crash loop, OOM) | `app-lab-orders-restarts-<region>` | ops agent | Correlate with the latest revision and `ContainerAppSystemLogs_CL`; roll back or raise resources in place |
 | Primary orders-api running fewer replicas than its floor (min 1) for 15 min | `app-lab-orders-replicas-eus2` | ops agent | Check revision health and `minReplicas`; restore in place. Hand off to DR only if the region itself is unreachable |
 | Gateway or backend unreachable, probes fail to connect | `dr-lab-*` | DR agent | Confirm regional, propose the approved failover |
+| Client app cannot get a token or call the API (bad secret rotation, revoked/expired credential, role removed) | `app-lab-client-auth-failures` (global) | ops agent | Roll back the Key Vault secret version or rotate the credential properly — **never** fail over |
+| Client secret in Key Vault expires in ≤14 days, calls still succeed | `app-lab-client-secret-expiring` (global) | ops agent | Plan a rotation before expiry |
+
+### Application identity is global
+
+The Orders API is protected by Entra ID: app registration `drlab-orders-api-<s>` exposes app role `Orders.Read`;
+the confidential client `drlab-orders-client-<s>` holds password credential `lab-client-credentials`, whose value lives
+in Key Vault `kv-drlab-<s>` as secret `orders-client-secret` (`contentType` `entra-client-secret;appId=<id>`, expiry =
+credential end date). Consumers read the **latest** version and exchange it for a client-credentials token.
+
+Entra ID is a global service and both APIM gateways validate the same tokens (same tenant, audience and role), and the
+Key Vault and app registration are shared by both regions. A broken credential therefore fails identically in East US 2
+and Central US: **failing over cannot help** and would only spend the DR posture. Identity incidents are owned by the
+ops agent and fixed at the source (Key Vault version rollback, proper rotation: new Entra credential → new Key Vault
+version → consumers → remove the old credential, or restore the app role assignment). The DR agent ignores them.
+
+RBAC for this: the probe VM identity has Key Vault Secrets User on that one secret; both SRE agents have Key Vault Reader
+on the vault (metadata only — versions, created, expiry, tags; never values). Listing Entra credentials needs Graph
+`Application.Read.All` and failed client sign-ins need `AADServicePrincipalSignInLogs` (Entra diagnostic settings) —
+production guidance, not deployed in the lab.
 
 Zone posture: in this lab App Gateway v2 and its Standard public IP have no zones pinned, which makes them
 zone-redundant by platform default (they survive a zone loss; pinning them to one zone would be worse). The Container
@@ -81,7 +103,12 @@ not zone-redundant (cost). Production should close those two gaps so a zone fail
 instead of triggering a regional failover.
 ## Telemetry
 
-- `ApiProbe_CL` (synthetic probe, both paths) and `SimulatedServiceHealth_CL` in `law-drlab-<s>`.
+- `ApiProbe_CL` (synthetic probe, both paths: `Target` `internal`/`internet`, managed-identity tokens cached up to 24 h)
+  and `SimulatedServiceHealth_CL` in `law-drlab-<s>`.
+- `ApiProbe_CL` rows with `Target == "client-app"` (`client-probe.timer` on the on-prem VM, every 30 s): latest Key Vault
+  secret → **fresh** Entra client-credentials token → `/orders-api/orders`. Columns `AuthStage`
+  (`keyvault`|`token`|`api`|`ok`) and `SecretExpiresInDays`; `Error` carries the AADSTS code. Detects identity breakage
+  within one interval, which the cached managed-identity probes cannot.
 - App Insights standard availability test `avail-internet-health` on Front Door `/health/deep` (gateway + backend).
 - Front Door `OriginHealthPercentage`, App Gateway backend health.
 - Diagnostic settings: APIM gateway logs, App Gateway access/health logs, Front Door access/health-probe logs,
@@ -91,5 +118,11 @@ instead of triggering a regional failover.
 - Alerts `app-lab-*` (5xx ratio, p95 latency, 429s per region, from `ApiManagementGatewayLogs`; plus orders-api
   `RestartCount` per region and primary `Replicas` below its floor, Container Apps metrics, all Sev3 except 5xx Sev2) →
   Azure Monitor incident platform of `sre-ops-eus2` (response plan `app-lab-inregion`). The DR agent ignores them.
+- Global identity alerts `app-lab-client-auth-failures` (Sev2, ≥50% client-app failures in 5 min) and
+  `app-lab-client-secret-expiring` (Sev3, ≤14 days left), tagged `regionRole=global`, from the client-app probe → same
+  ops response plan. The `dr-lab-api-unreachable-*` alerts filter `Target` `internal`/`internet`, so identity failures
+  never trip a DR alert.
 - Workbook *DR Lab — Regional Failover*, section 6 *In-region health*: per-region 5xx %, p95 total vs backend, 429s,
-  active revision / `APP_VERSION`, replicas and restarts, `app-lab-*` alert history and live zone posture.
+  active revision / `APP_VERSION`, replicas and restarts, `app-lab-*` alert history and live zone posture; section
+  *Application identity*: client-app success %, failures by `AuthStage`/`Error`, `SecretExpiresInDays` and
+  `app-lab-client-*` alert state.

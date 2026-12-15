@@ -62,7 +62,7 @@ app.get('/api/snapshot', (_req, res) => {
 
 app.get('/api/scenarios', (_req, res) =>
   res.json(
-    scenarios.map(({ id, title, summary, story, expected, severity, group, owner, alert, agentAction, drStance, prompt, noFault }) => ({
+    scenarios.map(({ id, title, summary, story, expected, severity, group, owner, alert, agentAction, drStance, prompt, noFault, modes, cliOnly }) => ({
       id,
       title,
       summary,
@@ -76,6 +76,8 @@ app.get('/api/scenarios', (_req, res) =>
       drStance,
       prompt,
       noFault: Boolean(noFault),
+      modes,
+      cliOnly,
     })),
   ),
 );
@@ -91,7 +93,8 @@ app.get(
   }),
 );
 
-// S06-S08 live monitor: app-lab-* alert state, gateway-log health, revision / FAULT_* env, getOrder policy (read-only).
+// S06-S10 live monitor: app-lab-* alert state, gateway-log health, revision / FAULT_* env, getOrder policy,
+// client-app probe + Key Vault secret versions (metadata only). Read-only.
 app.get(
   '/api/inregion',
   wrap(async (_req, res) => {
@@ -110,7 +113,8 @@ app.post(
   '/api/scenarios/:id/:verb',
   wrap((req, res) => {
     requireConfirm(req);
-    const record = startAction(`scenario:${req.params.id}:${req.params.verb}`, userOf(req), currentSnapshot);
+    const mode = typeof req.body?.mode === 'string' ? req.body.mode : undefined;
+    const record = startAction(`scenario:${req.params.id}:${req.params.verb}`, userOf(req), currentSnapshot, { mode });
     refreshSoon();
     res.status(202).json(record);
   }),

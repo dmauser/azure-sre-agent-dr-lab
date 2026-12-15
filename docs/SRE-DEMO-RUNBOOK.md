@@ -15,6 +15,7 @@ consumer path that needs an explicit failover decision (private DNS) and an inte
 - [Scenario 03 — Major incident P1](#scenario-03--major-incident-p1-optional-5-min)
 - [Scenario 05 — Full regional failure](#scenario-05--full-regional-failure-10-min)
 - [In-region act — S06–S09](#in-region-act--s06s09-optional-10-min-per-scenario)
+- [Global act — S10](#global-act--s10-optional-10-min)
 - [Closing the demo](#closing-the-demo-3-min)
 - [If something goes wrong live](#if-something-goes-wrong-live)
 - [Timing reference](#timing-reference)
@@ -56,7 +57,8 @@ consumer path that needs an explicit failover decision (private DNS) and an inte
 > - the runbook step turns green with *SRE Agent sre-dr-cus* as its actor;
 > - the RTO timer stops at **Mitigated**.
 >
-> You can also inject and reset every scenario from the controller's cards instead of the terminal. Each card does the
+> You can also inject and reset every scenario from the controller's cards instead of the terminal (except S10's
+> `CredentialRevoked` mode, which needs Microsoft Graph rights and is CLI-only). Each card does the
 > same as the matching `scenarios/*` script.
 Start a background call loop so the audience can watch responses change region:
 
@@ -313,6 +315,51 @@ All four are also cards in the Scenario Controller.
 > read prompts promptly or the investigation starves. If an incident thread stalls (pending approval or a hung A2A
 > call), recover with `./scripts/ask-agent.ps1 -Agent ops -ThreadId <id> -Cancel -Message '...'`.
 
+## Global act — S10 (optional, ~10 min)
+
+The third side of the decision boundary: a **shared global dependency** breaks, so both regions fail the same way and
+a failover would only move the outage. Best right after S01 (the audience has just seen a failover work) or after S06.
+Full details: [scenarios/10-app-identity-failure.md](scenarios/10-app-identity-failure.md).
+
+> "Monday morning, someone rotates the client secret of the orders client app — and pastes the wrong value into Key
+> Vault. Every client-credentials call now fails with a 401. Both regions are up. Do we fail over?"
+
+| Region is … | Signals | Owner | Action |
+|---|---|---|---|
+| Fine — but a global dependency (Entra ID, app registration) is broken | Client-app probe fails at `AuthStage = token` with `AADSTS…`; managed-identity probes green — `app-lab-client-*` | `sre-ops-eus2` | Fix the credential; **no failover** |
+
+```powershell
+./scenarios/s10-app-identity-failure/inject.ps1                         # BadRotation: wrong value as newest KV version
+./scenarios/s10-app-identity-failure/verify.ps1                         # client-app rows, KV versions, alerts
+```
+
+While waiting for `app-lab-client-auth-failures` (3–6 min), show `verify.ps1`: `client-app` rows with
+`AuthStage = token` and `AADSTS7000215`, the `internal` / `internet` probes still green, the newest Key Vault version
+tagged `lab-scenario=s10`, and **no** `dr-lab-*` alert. Explain why the existing probes missed it: they use the VM's
+managed identity, whose token is cached for up to 24 h — so the lab adds a client-app probe that asks Entra for a
+fresh token every 30 s.
+
+When the thread opens on `sre-ops-eus2`, point out:
+
+- the `[global]` prefix in the alert description and the `AuthStage` / `AADSTS` evidence;
+- the explicit **"failover would not help"** — one Entra tenant, and both APIM regions run the same `validate-jwt`
+  (same issuer, audience and `Orders.Read` role);
+- the Key Vault version history (metadata only: the agents have *Key Vault Reader*, never the secret value);
+- **one** proposed fix — restore the last good version — plus follow-ups (rotation with overlap, expiry alerting,
+  managed identity or federated credential instead of a secret);
+- the DR agent stays silent.
+
+Ask the audience: *"What would the DR agent have done if this alert were wired to it?"* — failed over, spent the RTO,
+and still been down.
+
+```powershell
+./scenarios/s10-app-identity-failure/reset.ps1                          # restores the last good version
+```
+
+Variants: `-Mode Expiring -Days 5` for a proactive Sev3 (calls keep working; 5–15 min to fire) — a good closer about
+preventing the outage altogether. `-Mode CredentialRevoked` (CLI only, needs Graph rights on the app; reset runs a
+targeted `terraform apply`). `BadRotation` and `Expiring` are also on the Scenario Controller card.
+
 ## Closing the demo (3 min)
 
 - **Review mode**: the agent investigates and prepares, a human approves routing changes.
@@ -337,7 +384,8 @@ All four are also cards in the Scenario Controller.
 | Scenario Controller unavailable or stale | Switch to the workbook and `./scripts/watch-lab.ps1`; check `<controller_url>/healthz` later ([TROUBLESHOOTING.md](TROUBLESHOOTING.md#scenario-controller)) |
 | `app-lab-*` alert is slow (S06–S08) | Needs ≥ 20 gateway calls in 10 min — check `lab-load` in `verify.ps1`; meanwhile ask `sre-ops-eus2` in chat: *"Investigate 5xx on the Orders API in East US 2"* |
 | No incident thread on `sre-ops-eus2` | Response plan `app-lab-inregion` missing → `./scripts/configure-sre-agent.ps1 -Agent ops`; meanwhile use chat |
-| A `dr-lab-*` alert fires during S06–S09 | Not expected — run `verify.ps1`; check for a leftover regional fault (`./scripts/reset-lab.ps1`) |
+| A `dr-lab-*` alert fires during S06–S10 | Not expected — run `verify.ps1`; check for a leftover regional fault (`./scripts/reset-lab.ps1`) |
+| S10 alert is slow or `client-app` rows have an empty `AuthStage` | DCR schema change still propagating (up to 30 min after a deploy) — show `verify.ps1` and ask `sre-ops-eus2` in chat: *"Client-credentials calls to the Orders API are failing with 401. Investigate."* |
 | Everything is a mess | `./scripts/reset-lab.ps1` (2–3 min), then `./scripts/validate.ps1` |
 
 ## Timing reference
@@ -350,6 +398,8 @@ All four are also cards in the Scenario Controller.
 | `dr-lab-service-health-eastus2` after S02 inject | 1–3 min |
 | `app-lab-*` alert after S06–S08 inject (gateway-log ingestion + 5-min evaluation) | 5–12 min |
 | S09 zone review answer | 2–5 min |
+| `app-lab-client-auth-failures` after S10 `BadRotation` inject | 3–6 min |
+| `app-lab-client-secret-expiring` after S10 `Expiring` inject | 5–15 min |
 | Alert → agent thread | < 1 min |
 | Agent investigation | 3–6 min |
 | Front Door failover (internet) | 1–3 min |

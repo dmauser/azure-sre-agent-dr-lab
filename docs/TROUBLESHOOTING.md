@@ -299,6 +299,17 @@ can collide. `Invoke-VmRunCommand` retries up to 5 times, 20 s apart, on `Confli
 rather than re-running the script. If it still fails, wait for
 the other operation (for example a controller action) to complete and retry.
 
+### S10 app registration failure
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `client-app` rows in `ApiProbe_CL` have an **empty `AuthStage`** (and `SecretExpiresInDays`), so `app-lab-client-secret-expiring` never fires and the auth-failure alert has no stage | The DCR stream gained these columns in a recent deploy; Azure Monitor can take **up to 30 minutes** to apply a DCR / table schema change and drops unknown columns until then | Wait, then re-check: `ApiProbe_CL \| where Target == "client-app" \| top 5 by TimeGenerated`. Rows written before the change stay empty. `Status` and `Error` are populated meanwhile, so `BadRotation` can still be shown |
+| `az ad … : unrecognized arguments: --subscription` | `az ad` commands talk to Microsoft Graph and reject `--subscription` | Drop the flag. The S10 scripts call them through `Invoke-AzAd`, which omits it |
+| `CredentialRevoked` inject or reset fails with `Insufficient privileges` / `Authorization_RequestDenied` | Deleting or creating an app credential needs **Microsoft Graph rights on `drlab-orders-client-<s>`** (app owner — the deployer is — or *Application Administrator*); the reset also needs the local Terraform state (targeted `terraform apply`) | Run from the deployer's workstation, signed in as the deployer. The Scenario Controller cannot run this mode (no Graph permission) |
+| Client-app probe still fails after reset | The newest Key Vault version is still the injected one, or the Entra credential is missing | `./scenarios/s10-app-identity-failure/verify.ps1` shows both; re-run `reset.ps1` (idempotent). A new Entra secret can take 1–2 min to be accepted |
+
+See [scenario 10](scenarios/10-app-identity-failure.md#how-to-reset).
+
 ## Scenario Controller
 
 Start with the anonymous health endpoint and the container log ([CONTROLLER.md](CONTROLLER.md#troubleshooting)):

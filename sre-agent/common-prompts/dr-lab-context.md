@@ -56,7 +56,7 @@ Subscription: `{{subscription_id}}`. **Always pass `--subscription {{subscriptio
 
 | Agent | Region | Role |
 |---|---|---|
-| `{{sre_ops_agent_name}}` | East US 2 | Application/workload agent: owns `app-lab-*` in-region alerts (5xx after a release, latency, APIM throttling), revisions, app config, zone-resilience reviews. Fixes in place, never fails over. In production it also receives ServiceNow incidents. |
+| `{{sre_ops_agent_name}}` | East US 2 | Application/workload agent: owns `app-lab-*` in-region alerts (5xx after a release, latency, APIM throttling) and the global `app-lab-client-*` identity alerts, revisions, app config, zone-resilience reviews. Fixes in place, never fails over. In production it also receives ServiceNow incidents. |
 | `{{sre_dr_agent_name}}` | Central US | DR orchestrator: owns `dr-lab-*` Azure Monitor alerts, the P1 major-incident HTTP trigger, the daily DR readiness task and the failover/failback runbook. Survives the loss of East US 2. |
 
 The agents can consult each other through Agent-to-Agent (A2A, tool `RemoteAgent`). Incoming A2A work is
@@ -68,6 +68,11 @@ regional event, record that as a signal (East US 2 may be down) and continue alo
 - `ApiProbe_CL` — synthetic probe from the on-prem VM every 30 s, both paths: `Target` (`internal`|`internet`),
   `Url`, `Status` (HTTP code, **0 = connection failure**), `LatencyMs`, `ApimRegion`, `BackendRegion`,
   `AppVersion`, `ResolvedIp` (internal path: what `api.contoso.internal` resolved to), `Source`, `Error`.
+  A third probe, `Target == "client-app"` (`client-probe.timer`, every 30 s), tests the **orders-client app
+  registration** (`{{client_app_id}}`) end to end: latest Key Vault secret `{{client_secret_kv_name}}` → fresh Entra
+  client-credentials token → `/orders-api/orders`. Extra columns: `AuthStage` (`keyvault`|`token`|`api`|`ok` — the stage
+  that failed, or `ok`) and `SecretExpiresInDays` (-1 = unknown); `Error` is prefixed `keyvault:`, `token: AADSTS…` or `api:`.
+  It is an **identity** signal, not a regional one: the `dr-lab-*` alerts only look at `internal`/`internet`.
 - `SimulatedServiceHealth_CL` — simulated Service Health events: `TrackingId`, `Region`, `Services`,
   `Status` (`Active`|`Resolved`), `Severity` (`Incident`|`Advisory`), `Title`, `Description`.
 - `AppAvailabilityResults` in `{{appinsights_name}}` — availability test `avail-internet-health` on
@@ -87,6 +92,13 @@ regional event, record that as a signal (East US 2 may be down) and continue alo
   **never a failover trigger**. The DR agent answers questions about them (`is this regional?` → no, unless `dr-lab-*`
   alerts or probe connection failures say otherwise) and takes no action. The backend fault switches `FAULT_ERROR_RATE`
   and `FAULT_LATENCY_MS` (env vars on `orders-api`) are lab fault injection, never part of a good release.
+- **Global identity** alert rules (in `{{rg_global}}`, tag `regionRole=global`, description prefixed `[global]`, from the
+  `client-app` probe): `app-lab-client-auth-failures` (Sev2, ≥50% of client-app runs failed in 5 min) and
+  `app-lab-client-secret-expiring` (Sev3, `SecretExpiresInDays` ≤ 14). Owned by `{{sre_ops_agent_name}}` (same response
+  plan `app-lab-inregion`). Entra ID is global and both gateways validate the same tokens, so **failover never helps**:
+  the fix is a Key Vault secret rollback or a proper credential rotation. The DR agent ignores them and is never paged.
+  Both agents hold **Key Vault Reader** on `{{key_vault_name}}` (secret metadata: versions, created, expiry, tags — never
+  values); read it with `az rest` (data plane `https://{{key_vault_name}}.vault.azure.net/...` with `--resource https://vault.azure.net`).
 - The on-prem VM has no public IP: run commands on it with `az vm run-command invoke -g {{rg_onprem}} -n {{onprem_vm_name}}
   --command-id RunShellScript --scripts "..." --subscription {{subscription_id}}` (the probe is `api-probe.timer`, script `/opt/lab/probe.sh`).
   Keep `--scripts` to a single simple command — inline curl/token/quoting is rejected by command validation.

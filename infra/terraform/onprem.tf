@@ -4,6 +4,7 @@
 # `az vm run-command invoke`. Its system-assigned managed identity
 #   - holds the Orders.Read app role (identity.tf) -> calls the API, no secret
 #   - holds Monitoring Metrics Publisher on the DCR -> writes ApiProbe_CL
+#   - holds Key Vault Secrets User on orders-client-secret -> client-app probe (S10)
 # -----------------------------------------------------------------------------
 
 # User-assigned (not system-assigned) so the app role and DCR permission exist
@@ -114,4 +115,50 @@ resource "azurerm_role_assignment" "onprem_dcr" {
   scope                = azurerm_monitor_data_collection_rule.lab.id
   role_definition_name = "Monitoring Metrics Publisher"
   principal_id         = azurerm_user_assigned_identity.onprem.principal_id
+}
+
+# Client-app probe (S10): exercises the orders-client app registration (Key Vault secret ->
+# client-credentials token -> API) on its own systemd timer, writing ApiProbe_CL rows with
+# Target=client-app. A managed run command (like smoke.sh) so adding or changing it never
+# recreates the VM.
+locals {
+  client_probe_env = join("\n", [
+    "TENANT_ID=${local.tenant_id}",
+    "CLIENT_APP_ID=${azuread_application.client.client_id}",
+    "KV_NAME=${azurerm_key_vault.lab.name}",
+    "KV_SECRET_NAME=${azurerm_key_vault_secret.orders_client.name}",
+    ""
+  ])
+  client_probe_service = join("\n", [
+    "[Unit]", "Description=Orders API client-app probe (app registration: Key Vault secret -> Entra token -> API)", "After=network-online.target",
+    "[Service]", "Type=oneshot", "ExecStart=/opt/lab/client-probe.sh", ""
+  ])
+  client_probe_timer = join("\n", [
+    "[Unit]", "Description=Run the client-app probe every ${var.probe_interval_seconds}s",
+    "[Timer]", "OnBootSec=90", "OnUnitActiveSec=${var.probe_interval_seconds}", "AccuracySec=1",
+    "[Install]", "WantedBy=timers.target", ""
+  ])
+}
+
+resource "azurerm_virtual_machine_run_command" "onprem_client_probe" {
+  name               = "install-client-probe"
+  location           = azurerm_linux_virtual_machine.onprem.location
+  virtual_machine_id = azurerm_linux_virtual_machine.onprem.id
+  tags               = local.common_tags
+
+  source {
+    script = join(" && ", [
+      "mkdir -p /opt/lab /etc/lab",
+      "echo '${base64encode(local.client_probe_env)}' | base64 -d > /etc/lab/client-probe.env",
+      "echo '${base64encode(replace(file("${path.module}/files/client-probe.sh"), "\r\n", "\n"))}' | base64 -d > /opt/lab/client-probe.sh",
+      "chmod 0755 /opt/lab/client-probe.sh",
+      "echo '${base64encode(local.client_probe_service)}' | base64 -d > /etc/systemd/system/client-probe.service",
+      "echo '${base64encode(local.client_probe_timer)}' | base64 -d > /etc/systemd/system/client-probe.timer",
+      "systemctl daemon-reload",
+      "systemctl enable --now client-probe.timer",
+      "echo installed",
+    ])
+  }
+
+  depends_on = [azurerm_role_assignment.onprem_kv_secret]
 }

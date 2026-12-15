@@ -83,3 +83,5 @@ output "sre_dr_principal_id" { value = var.deploy_sre_agents ? azurerm_user_assi
 output "sre_ops_uami_id" { value = var.deploy_sre_agents ? azurerm_user_assigned_identity.sre["ops"].id : "" }
 output "sre_dr_uami_id" { value = var.deploy_sre_agents ? azurerm_user_assigned_identity.sre["dr"].id : "" }
 output "sre_dr_system_principal_id" { value = var.deploy_sre_agents ? azapi_resource.sre_agent["dr"].identity[0].principal_id : "" }
+output "client_secret_kv_name" { value = azurerm_key_vault_secret.orders_client.name }
+output "client_secret_expires_on" { value = azuread_application_password.client.end_date }

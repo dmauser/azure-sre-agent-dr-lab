@@ -4,9 +4,10 @@
 #   orders-api   (resource app)  exposes app role Orders.Read, issues v2 tokens,
 #                                identifier URI api://<client-id>
 #   orders-client (client app)   client-credentials caller, e.g. an on-prem
-#                                batch job; secret is a Terraform output
-#   on-prem VM managed identity  also holds Orders.Read, so the synthetic probe
-#                                needs no secret at all
+#                                batch job; secret stored in Key Vault and
+#                                exercised every probe run (Target=client-app)
+#   on-prem VM managed identity  also holds Orders.Read, so the internal and
+#                                internet probes need no secret at all
 #
 # Both APIM instances validate the same tokens (same tenant, same audience),
 # so a regional failover needs no identity change on any client.
@@ -71,6 +72,46 @@ resource "azuread_service_principal" "client" {
 resource "azuread_application_password" "client" {
   application_id = azuread_application.client.id
   display_name   = "lab-client-credentials"
+}
+
+# The client secret lives in Key Vault (never on disk): the on-prem "client-app"
+# probe (files/client-probe.sh) reads the LATEST version on every run and mints
+# a fresh client-credentials token, so an app-registration failure (secret
+# revoked/expired in Entra, bad rotation in the vault, role removed) shows up
+# within one probe interval. The vault expiry mirrors the Entra credential's
+# end date, so expiry is visible to anyone with Key Vault Reader (the SRE
+# agents) without Microsoft Graph permissions. Scenario S10 injects failures here.
+resource "azurerm_role_assignment" "deployer_kv_secrets" {
+  scope                = azurerm_key_vault.lab.id
+  role_definition_name = "Key Vault Secrets Officer"
+  principal_id         = local.deployer
+}
+
+resource "time_sleep" "kv_secrets_rbac" {
+  depends_on      = [azurerm_role_assignment.deployer_kv_secrets]
+  create_duration = "60s"
+}
+
+resource "azurerm_key_vault_secret" "orders_client" {
+  name         = "orders-client-secret"
+  value        = azuread_application_password.client.value
+  key_vault_id = azurerm_key_vault.lab.id
+  content_type = "entra-client-secret;appId=${azuread_application.client.client_id}"
+  # Key Vault stores whole seconds; Entra returns fractions. Truncate so refresh shows no drift.
+  expiration_date = formatdate("YYYY-MM-DD'T'hh:mm:ss'Z'", azuread_application_password.client.end_date)
+  depends_on      = [time_sleep.kv_secrets_rbac]
+
+  lifecycle {
+    # `az keyvault secret set` (S10 inject/reset) adds a file-encoding tag; tags are lab bookkeeping, not config.
+    ignore_changes = [tags]
+  }
+}
+
+# The probe VM reads the secret (data plane, this secret only).
+resource "azurerm_role_assignment" "onprem_kv_secret" {
+  scope                = "${azurerm_key_vault.lab.id}/secrets/${azurerm_key_vault_secret.orders_client.name}"
+  role_definition_name = "Key Vault Secrets User"
+  principal_id         = azurerm_user_assigned_identity.onprem.principal_id
 }
 
 resource "azuread_app_role_assignment" "client" {

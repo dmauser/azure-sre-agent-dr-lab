@@ -217,3 +217,13 @@ resource "azurerm_role_assignment" "sre_network_diagnostics" {
   principal_id       = azurerm_user_assigned_identity.sre[each.value.agent].principal_id
   principal_type     = "ServicePrincipal"
 }
+
+# S10: the agents read Key Vault secret METADATA (versions, created/updated, expiry,
+# tags) to investigate client-app auth failures - never secret values.
+resource "azurerm_role_assignment" "sre_kv_reader" {
+  for_each             = { for p in setproduct(keys(local.sre_agents), ["uami", "system"]) : "${p[0]}-${p[1]}" => { agent = p[0], identity = p[1] } }
+  scope                = azurerm_key_vault.lab.id
+  role_definition_name = "Key Vault Reader"
+  principal_id         = each.value.identity == "uami" ? azurerm_user_assigned_identity.sre[each.value.agent].principal_id : azapi_resource.sre_agent[each.value.agent].identity[0].principal_id
+  principal_type       = "ServicePrincipal"
+}

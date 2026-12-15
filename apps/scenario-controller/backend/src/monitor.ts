@@ -1,18 +1,21 @@
 /**
- * Read-only live monitoring for the in-region scenarios (S06-S09), served by GET /api/inregion:
+ * Read-only live monitoring for the in-region scenarios (S06-S10), served by GET /api/inregion:
  *   - the app-lab-* alert rules in the global resource group - scheduled query rules (5xx, latency,
  *     throttled) and metric alerts (restarts, replicas) - and their latest alert
  *     (Alerts Management API: fired / resolved / quiet),
  *   - orders-api health per region from the APIM gateway logs over the alert window (10 min):
  *     calls, getOrder 5xx %, p95 TotalTime / BackendTime and HTTP 429s,
  *   - the orders-api revision and FAULT_* env per region, and the getOrder operation policy,
- *   - orders-api container metrics per region (Replicas, RestartCount over the metric-alert window).
+ *   - orders-api container metrics per region (Replicas, RestartCount over the metric-alert window),
+ *   - S10 identity (global, not per region): the client-app probe (ApiProbe_CL Target == "client-app"),
+ *     the app-lab-client-* alerts and the Key Vault versions of the orders-client secret (metadata only).
  * Never touches the VM (run-command is one-at-a-time and reserved for the scenario actions).
  * Results are cached for CACHE_MS and concurrent callers share one in-flight refresh.
  */
 
 import { arm, armList, kql, safely } from './azure.js';
 import { config, ids, rgPath } from './config.js';
+import { type ClientProbeSummary, type SecretVersion, listSecretVersions, readClientProbeSummary } from './identity.js';
 import { faultNames, isThrottlePolicy, readAppEnv, readOperationPolicy } from './inregion.js';
 import { readAlerts } from './state.js';
 
@@ -63,6 +66,21 @@ export interface ContainerMetrics {
   restarts: number | null;
 }
 
+export type IdentityAlertKind = 'client-auth-failures' | 'client-secret-expiring';
+
+/** Global (tenant-wide) rule: not tied to a region. */
+export interface IdentityRuleStatus extends Omit<RuleStatus, 'kind' | 'region' | 'signal'> {
+  kind: IdentityAlertKind;
+}
+
+/** S10: the orders-client app registration, exercised by the client-app probe with a fresh Entra token every run. */
+export interface IdentityStatus {
+  thresholds: { failurePct: number; expiringDays: number };
+  probe?: ClientProbeSummary;
+  rules: IdentityRuleStatus[];
+  secret?: { vault: string; name: string; versions: SecretVersion[] };
+}
+
 export interface InRegionStatus {
   generatedAt: string;
   windowMinutes: number;
@@ -73,6 +91,7 @@ export interface InRegionStatus {
   apps: Partial<Record<Region, AppPosture>>;
   containers: Partial<Record<Region, ContainerMetrics>>;
   operationPolicy?: { operation: string; present: boolean; injectedThrottle: boolean };
+  identity: IdentityStatus;
   errors: { source: string; message: string }[];
 }
 
@@ -90,33 +109,45 @@ const RULES: { kind: AlertKind; region: Region; signal: 'log' | 'metric' }[] = [
 ];
 const shortOf: Record<Region, string> = { primary: process.env.PRIMARY_SHORT || 'eus2', dr: process.env.DR_SHORT || 'cus' };
 export const ruleName = (kind: AlertKind, region: Region = 'primary') => `${config.appAlertPrefix}orders-${kind}-${shortOf[region]}`;
+export const IDENTITY_KINDS: IdentityAlertKind[] = ['client-auth-failures', 'client-secret-expiring'];
+export const identityRuleName = (kind: IdentityAlertKind) => `${config.appAlertPrefix}${kind}`;
 
 type RuleResource = { name: string; properties?: { severity?: number; enabled?: boolean } };
 
-async function readRules(): Promise<RuleStatus[]> {
+type AlertRow = Awaited<ReturnType<typeof readAlerts>>[number];
+
+function statusOf(name: string, def: RuleResource | undefined, alerts: AlertRow[]) {
+  const same = (x?: string) => x?.toLowerCase() === name.toLowerCase();
+  const latest = alerts.find((a) => same(a.rule) || same(a.name)); // newest first
+  return {
+    name,
+    severity: def?.properties?.severity !== undefined ? `Sev${def.properties.severity}` : latest?.severity,
+    enabled: def?.properties?.enabled,
+    status: (latest ? (latest.condition === 'Fired' ? 'fired' : 'resolved') : def ? 'quiet' : 'missing') as RuleStatus['status'],
+    alertState: latest?.state,
+    firedAt: latest?.firedAt,
+    resolvedAt: latest?.resolvedAt,
+  };
+}
+
+/** Regional app-lab-orders-* rules plus the global app-lab-client-* (S10) rules, from one set of ARM reads. */
+async function readRules(): Promise<{ rules: RuleStatus[]; identity: IdentityRuleStatus[] }> {
   const [logDefs, metricDefs, alerts] = await Promise.all([
     armList<RuleResource>(`${rgPath(config.rgGlobal)}/providers/Microsoft.Insights/scheduledQueryRules?api-version=2023-03-15-preview`, 2),
     armList<RuleResource>(`${rgPath(config.rgGlobal)}/providers/Microsoft.Insights/metricAlerts?api-version=2018-03-01`, 2),
     readAlerts(config.appAlertPrefix),
   ]);
-  return RULES.map(({ kind, region, signal }) => {
-    const name = ruleName(kind, region);
-    const same = (x?: string) => x?.toLowerCase() === name.toLowerCase();
-    const def = (signal === 'log' ? logDefs : metricDefs).find((d) => same(d.name));
-    const latest = alerts.find((a) => same(a.rule) || same(a.name)); // newest first
-    return {
-      name,
-      kind,
-      region,
-      signal,
-      severity: def?.properties?.severity !== undefined ? `Sev${def.properties.severity}` : latest?.severity,
-      enabled: def?.properties?.enabled,
-      status: latest ? (latest.condition === 'Fired' ? 'fired' : 'resolved') : def ? 'quiet' : 'missing',
-      alertState: latest?.state,
-      firedAt: latest?.firedAt,
-      resolvedAt: latest?.resolvedAt,
-    };
-  });
+  const defOf = (defs: RuleResource[], name: string) => defs.find((d) => d.name?.toLowerCase() === name.toLowerCase());
+  return {
+    rules: RULES.map(({ kind, region, signal }) => {
+      const name = ruleName(kind, region);
+      return { kind, region, signal, ...statusOf(name, defOf(signal === 'log' ? logDefs : metricDefs, name), alerts) };
+    }),
+    identity: IDENTITY_KINDS.map((kind) => {
+      const name = identityRuleName(kind);
+      return { kind, ...statusOf(name, defOf(logDefs, name), alerts) };
+    }),
+  };
 }
 
 type MetricsResponse = { value?: { name?: { value?: string }; timeseries?: { data?: { timeStamp: string; maximum?: number }[] }[] }[] };
@@ -201,27 +232,35 @@ async function readPosture(rg: string): Promise<AppPosture> {
 
 async function build(): Promise<InRegionStatus> {
   const errors: InRegionStatus['errors'] = [];
-  const [rules, gateway, primary, dr, policy, metricsPrimary, metricsDr] = await Promise.all([
-    safely<RuleStatus[]>('app-lab alerts', errors, readRules, []),
+  const [rules, gateway, primary, dr, policy, metricsPrimary, metricsDr, clientProbe, versions] = await Promise.all([
+    safely<Awaited<ReturnType<typeof readRules>>>('app-lab alerts', errors, readRules, { rules: [], identity: [] }),
     safely<InRegionStatus['gateway']>('gateway logs', errors, () => readGatewayHealth(), {}),
     safely<AppPosture | undefined>('orders-api primary', errors, () => readPosture(config.rgPrimary), undefined),
     safely<AppPosture | undefined>('orders-api dr', errors, () => readPosture(config.rgDr), undefined),
     safely<{ xml?: string } | undefined>('apim operation policy', errors, async () => ({ xml: await readOperationPolicy() }), undefined),
     safely<ContainerMetrics | undefined>('metrics primary', errors, () => readContainerMetrics(config.rgPrimary), undefined),
     safely<ContainerMetrics | undefined>('metrics dr', errors, () => readContainerMetrics(config.rgDr), undefined),
+    safely<ClientProbeSummary | undefined>('client-app probe', errors, () => readClientProbeSummary(WINDOW_MINUTES), undefined),
+    safely<SecretVersion[] | undefined>('key vault versions', errors, async () => (config.keyVaultName ? (await listSecretVersions()).slice(0, 5) : undefined), undefined),
   ]);
   return {
     generatedAt: new Date().toISOString(),
     windowMinutes: WINDOW_MINUTES,
     metricWindowMinutes: METRIC_WINDOW_MINUTES,
     thresholds: { minCalls: 20, errorPct: 5, p95Ms: 1000, throttled: 10, restarts: 2, minReplicas: 1 },
-    rules,
+    rules: rules.rules,
     gateway,
     apps: { ...(primary ? { primary } : {}), ...(dr ? { dr } : {}) },
     containers: { ...(metricsPrimary ? { primary: metricsPrimary } : {}), ...(metricsDr ? { dr: metricsDr } : {}) },
     operationPolicy: policy
       ? { operation: `${config.apimPrimary}/${config.apimApiId}/${config.apimThrottledOperation}`, present: policy.xml !== undefined, injectedThrottle: isThrottlePolicy(policy.xml) }
       : undefined,
+    identity: {
+      thresholds: { failurePct: 50, expiringDays: 14 },
+      probe: clientProbe,
+      rules: rules.identity,
+      secret: versions ? { vault: config.keyVaultName, name: config.clientSecretName, versions } : undefined,
+    },
     errors,
   };
 }
