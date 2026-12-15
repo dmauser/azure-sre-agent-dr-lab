@@ -17,6 +17,10 @@
   No network (peering / NSG) write access is granted on purpose: the agents must not "fix" the injected
   faults by changing network plumbing; they fail over instead.
 
+  "After approval" depends on the global 'ask' tool access policy that configure-sre-agent.ps1 sets on
+  RunAzCliWriteCommands / RunKubectlWriteCommand (-WriteApproval Ask, the default). Review mode alone did not
+  pause the ops subagent's az writes; without the policy these roles let it fix S06/S07/S08 unattended.
+
 .EXAMPLE
   ./scripts/enable-sre-remediation.ps1
 .EXAMPLE

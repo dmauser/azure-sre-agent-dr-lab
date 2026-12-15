@@ -350,7 +350,25 @@ No network write access (peerings, NSGs) is ever granted: the agents must not "f
 undoing it — they fail over around it, just as they would with a real regional outage. The only Front Door write the
 DR agent's instructions allow is the origin enable/disable step that keeps internet and internal traffic in the same
 region (split-brain guard; Front Door's 10-minute restore delay would otherwise pull internet traffic back on its own).
-In Review mode each write still needs approval.
+
+### Approval gate for writes
+
+Review mode on the response plans is **not enough** on its own: in a live S06 run the ops subagent executed
+`az containerapp revision copy` with no approval request while the thread was in Review mode. The real gate is a
+[tool access policy](https://sre.azure.com/docs/concepts/tool-access-policies). `configure-sre-agent.ps1` writes a
+global **ask** rule for `RunAzCliWriteCommands` and `RunKubectlWriteCommand` on both agents (merged into any existing
+allow/ask/deny entries):
+
+```powershell
+./scripts/configure-sre-agent.ps1                     # default -WriteApproval Ask
+./scripts/configure-sre-agent.ps1 -WriteApproval Off  # remove the ask rule (unattended fixes - not recommended)
+```
+
+Policies are evaluated deny → allow → ask; an ask rule pauses for **Approve** in Review mode and is auto-approved in
+Autonomous mode. Under the hood: `GET`/`PUT {agentEndpoint}/api/v2/agent/settings/global` with
+`{"permissions":{"allow":[],"ask":[],"deny":[]}}` and an `If-Match` header (the current ETag, or `*` on first
+create). The S06/S07/S08 `inject.ps1` scripts check the gate and warn when it is off; their `verify.ps1` lists every
+write the agents made since the inject.
 
 ## 9. Cost guard-rails
 

@@ -21,6 +21,7 @@ $prevVersion = Get-AcaEnvValue $o['rg_primary'] $app 'APP_VERSION'
 $prevRevision = (Invoke-Az @('containerapp', 'show', '-g', $o['rg_primary'], '-n', $app, '--query', 'properties.latestRevisionName', '-o', 'tsv') -Raw).Trim()
 Write-Info "Before: APP_VERSION=$prevVersion, revision=$prevRevision"
 if ($WhatIf) { Write-Info "WhatIf: az containerapp update -n $app -g $($o['rg_primary']) --set-env-vars APP_VERSION=$BadVersion FAULT_ERROR_RATE=$ErrorRate"; return }
+Test-ApprovalGate $o | Out-Null
 $existing = Get-ScenarioState 'S06'
 if ($existing['previousVersion'] -and -not $existing['resetAt']) { $prevVersion = $existing['previousVersion']; $prevRevision = $existing['previousRevision'] }
 Set-ScenarioState 'S06' @{ previousVersion = $prevVersion; previousRevision = $prevRevision; badVersion = $BadVersion; injectedAt = (Get-Date).ToUniversalTime().ToString('o') }

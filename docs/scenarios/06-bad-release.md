@@ -227,6 +227,15 @@ operation, application stack trace naming the new version, regional signals gree
 
 It does **not** touch DNS, Front Door, App Gateway or the DR region, and does not propose a failover.
 
+> [!IMPORTANT]
+> **The approval gate is a tool access policy, not the run mode alone.** In a live run the ops agent executed
+> `az containerapp revision copy` about two minutes after the alert with **no approval** — the thread was in Review
+> mode, but nothing paused the subagent's `RunAzCliWriteCommands` call. The 500s stopped on their own and the
+> incident looked "undetected". `./scripts/configure-sre-agent.ps1` now sets a global **ask** policy on
+> `RunAzCliWriteCommands` and `RunKubectlWriteCommand` for both agents (`-WriteApproval Ask`, the default), so every
+> Azure or Kubernetes write waits for **Approve** in the thread. `inject.ps1` checks the gate before injecting and
+> warns when it is off.
+
 ### Expected agent output (illustrative)
 
 ```text
@@ -260,7 +269,26 @@ Verify: getOrder 5xx = 0 for 10 min; app-lab-orders-5xx-eus2 auto-resolves.
 
 `verify.ps1` prints the primary app's revision and `APP_VERSION` / `FAULT_*` values, the load-generator status, the
 gateway-log mix per operation (`Calls`, `OK`, `E5xx`, `T429`, `P95ms`), the probe summary, and fired alerts — and flags
-a failure if any `dr-lab-*` alert fired.
+a failure if any `dr-lab-*` alert fired. It then lists **every write an SRE agent made** in the primary resource group
+since the inject (activity log, caller = either agent's managed identity) and reports whether the ops agent's
+approval gate is on.
+
+### Why did the 500s stop on their own?
+
+If `E5xx` drops to 0 and `APP_VERSION` is back to `1.0.0` while you have not approved or reset anything, the agent
+fixed it unattended. `verify.ps1` shows it:
+
+```text
+==> Changes made by an SRE agent in rg-drlab-primary-eus2 since 17:42 UTC (activity log)
+Time     Agent        Operation                         Resource
+18:21:16 sre-ops-eus2 Microsoft.App/containerApps/write orders-api
+    !!  An SRE agent changed the environment (e.g. rolled back the release): that is why the errors stopped.
+```
+
+Restore the gate with `./scripts/configure-sre-agent.ps1 -Agent ops` (or remove the write roles with
+`./scripts/enable-sre-remediation.ps1 -Remove`), run `reset.ps1`, wait for `app-lab-orders-5xx-eus2` to resolve, and
+inject again. Re-injecting within an hour of the previous alert lands in the **same** incident thread (merge window
+`mergeWindowHours=1`).
 
 | Check | During the incident | After the rollback |
 |---|---|---|
@@ -304,6 +332,7 @@ az vm run-command invoke -g $o.rg_onprem -n $o.onprem_vm_name --command-id RunSh
 | Load | One systemd unit on the probe VM, ~2 calls/s, bounded by `RuntimeMaxSec` (default 30 min) |
 | DR region | Untouched |
 | Agent rights | Rollback needs the opt-in `Contributor` on the primary Container App; no network or DNS rights |
+| Approval | Global **ask** tool access policy on `RunAzCliWriteCommands` / `RunKubectlWriteCommand` (set by `configure-sre-agent.ps1`) |
 
 ---
 
@@ -337,6 +366,7 @@ Live rehearsal results:
 | Date (UTC) | Result | Notes |
 |---|---|---|
 | 2026-12-15 | Pass (with A2A stall, recovered) | **Inject** ~04:38; new revision `orders-api--0000002` (`APP_VERSION` 1.4.0, `FAULT_ERROR_RATE=0.4`) took traffic 04:46. Load ~1 rps from the on-prem VM: 379 / 1010 `getOrder` calls returned 5xx (37.5 %), `listOrders` 100 % OK. **Alert** `app-lab-orders-5xx-eus2` (Sev2) fired 04:53:38 (~7 min after the fault took effect). **Thread** auto-opened on `sre-ops-eus2` at 04:54:29. The A2A call to the DR agent failed with `connection_unavailable` and the turn hung; recovered with `scripts\ask-agent.ps1 -Agent ops -ThreadId <id> -Cancel -Message '...'`. **Classification:** bad release; root cause `FAULT_ERROR_RATE=0.4` in revision `0000002`. **Proposed:** `az containerapp revision copy --from-revision orders-api--0000001` (approval required); no failover. **DR side quiet:** yes — `ApiProbe_CL` internal + internet 100 % green, no `dr-lab-*` alert. Reset created clean revision `0000003`. |
+| 2026-12-15 | Fault masked by unattended fix → fixed | **Inject** 18:12:42 from the controller (revision `0000010`, 1.4.0). **Alert** 18:18:34; thread 18:19:50. At **18:21:16** the subagent ran `az containerapp revision copy --from-revision orders-api--0000009` with `approval: null` although the thread was in Review mode (the agent held the opt-in Contributor). The 500s stopped and the incident looked undetected. **Fix:** global ask policy on the write tools (`configure-sre-agent.ps1 -WriteApproval Ask`), gate check in `inject.ps1`, agent-write detection in `verify.ps1`. |
 
 ### Lessons from the rehearsal
 
@@ -348,5 +378,7 @@ Live rehearsal results:
   declined; approve read-only prompts promptly during a demo so the investigation is not starved of evidence.
 - The classification did not depend on the DR agent: probes green + 5xx on one operation + a fresh revision was
   enough to say "not regional".
+- **Review mode is not an approval gate for subagent writes.** Only a tool access policy (`ask`) reliably pauses
+  `RunAzCliWriteCommands`. Keep it on whenever `enable-sre-remediation.ps1` has granted write roles.
 
 [← 05](05-full-region-failure.md) · [Index](README.md) · [07 →](07-latency-degradation.md)

@@ -145,6 +145,9 @@ Verification: the client-app query shows `AuthStage == "ok"` and `Status == 200`
 
 ## Recommend (Review mode)
 
+Propose the change and **stop**: do not run any write (`az … update/copy/delete/restart`, policy PUT) until a human
+approves it in this thread, even if your tools would let you. A fix the operator did not see hides the incident.
+
 Propose exactly one change at a time with blast radius and rollback, e.g.:
 - **Bad release** (5xx began with a new revision / `APP_VERSION`): roll back. The app runs in **single revision mode**,
   so traffic weights do not apply; either reactivate the previous revision's template

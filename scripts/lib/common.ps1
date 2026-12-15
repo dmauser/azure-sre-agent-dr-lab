@@ -230,13 +230,16 @@ function Invoke-SreApi {
         [Parameter(Mandatory)][string]$Endpoint,
         [Parameter(Mandatory)][string]$Path,
         [object]$Body,
+        [hashtable]$Headers,
         [int]$Retries = 1,
         [int]$RetryDelay = 20
     )
     $uri = $Endpoint.TrimEnd('/') + '/' + $Path.TrimStart('/')
     for ($i = 1; $i -le $Retries; $i++) {
         try {
-            $req = @{ Uri = $uri; Method = $Method; Headers = @{ Authorization = "Bearer $(Get-SreToken)" }; TimeoutSec = 60 }
+            $h = @{ Authorization = "Bearer $(Get-SreToken)" }
+            if ($Headers) { foreach ($k in $Headers.Keys) { $h[$k] = $Headers[$k] } }
+            $req = @{ Uri = $uri; Method = $Method; Headers = $h; TimeoutSec = 60 }
             if ($null -ne $Body) { $req.Body = ($Body | ConvertTo-Json -Depth 20 -Compress); $req.ContentType = 'application/json' }
             return Invoke-RestMethod @req
         } catch {

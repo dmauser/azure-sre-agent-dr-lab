@@ -20,6 +20,7 @@ $url = Get-GetOrderPolicyUrl $o
 $prev = Invoke-AzRest -Method get -Url $url -AllowFail
 $policy = "<policies><inbound><base /><rate-limit-by-key calls=`"$Calls`" renewal-period=`"$RenewalSeconds`" counter-key=`"@(context.Request.IpAddress)`" /></inbound><backend><base /></backend><outbound><base /></outbound><on-error><base /></on-error></policies>"
 if ($WhatIf) { Write-Info "WhatIf: PUT $url`n$policy"; return }
+Test-ApprovalGate $o | Out-Null
 $st = Get-ScenarioState 'S08'
 $prevValue = if ($prev) { [string]$prev['properties']['value'] } else { '' }
 # A policy that already carries this scenario's rate limit is a leftover of an earlier (possibly failed) inject,

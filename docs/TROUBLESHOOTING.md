@@ -233,6 +233,19 @@ If ingestion is fine but nothing fires, open the alert rule → *Preview* the qu
 Expected without remediation roles. Run `./scripts/enable-sre-remediation.ps1`, or execute the equivalent
 `./scripts/failover.ps1` yourself.
 
+### An in-region fault (S06/S07/S08) disappears on its own
+
+The ops agent fixed it without asking: with the opt-in write roles and no **ask** tool access policy, Review mode did
+not pause its `az` write. `verify.ps1` shows the agent's write from the activity log. Restore the gate with
+`./scripts/configure-sre-agent.ps1` (default `-WriteApproval Ask`) or revoke the roles with
+`./scripts/enable-sre-remediation.ps1 -Remove`, then reset and inject again — see
+[AZURE-SRE-AGENT-SETUP.md → Approval gate for writes](AZURE-SRE-AGENT-SETUP.md#approval-gate-for-writes).
+
+### `configure-sre-agent.ps1` warns "Tool access policy … 412/428"
+
+`PUT /api/v2/agent/settings/global` needs `If-Match`: `*` only when the document does not exist yet, the current ETag
+afterwards. The script reads the ETag first; a 412 means someone changed the policy in the portal in between — re-run.
+
 ### Agent cannot resolve or call `api.contoso.internal`
 
 VNet integration of `sre-dr-cus` into `snet-sre-agent` (10.20.5.0/27) is a portal step. Without it the agent uses

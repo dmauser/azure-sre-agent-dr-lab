@@ -260,6 +260,52 @@ function Show-InRegionStatus([hashtable]$Outputs, [string]$Id, [string]$Title, [
     $dr = @(Get-FiredAlerts 'dr-lab-')
     if ($appAlerts.Count) { $appAlerts | Format-Table -AutoSize | Out-String -Width 200 | Write-Host; Write-Ok "$($appAlerts.Count) app-lab-* alert(s)" } else { Write-Warn2 'No app-lab-* alert yet (5 min evaluation + ingestion lag).' }
     if ($dr.Count) { $dr | Format-Table -AutoSize | Out-String -Width 200 | Write-Host; Write-Fail "$($dr.Count) dr-lab-* alert(s) fired - this scenario should not trip DR alerts" } else { Write-Ok 'No dr-lab-* alerts (expected)' }
+    $st = Get-ScenarioState $Id
+    $since = if ($st['injectedAt'] -and -not $st['resetAt']) { ([datetime]$st['injectedAt']).ToUniversalTime() } else { (Get-Date).ToUniversalTime().AddMinutes(-[Math]::Max($Minutes, 180)) }
+    Write-Step "Changes made by an SRE agent in $($Outputs['rg_primary']) since $($since.ToString('HH:mm')) UTC (activity log)"
+    $w = @(Get-AgentWrites $Outputs $Outputs['rg_primary'] $since)
+    if ($w.Count) {
+        $w | Format-Table Time, Agent, Operation, Resource -AutoSize | Out-String -Width 200 | Write-Host
+        Write-Warn2 "An SRE agent changed the environment (e.g. rolled back the release): that is why the errors stopped. Check its thread for the approval; with no approval it ran unattended - run ./scripts/configure-sre-agent.ps1 to restore the ask policy."
+    } else { Write-Ok 'No agent writes - the fault is still in place until someone approves the proposed fix (or you run reset.ps1).' }
+    Test-ApprovalGate $Outputs | Out-Null
+}
+
+# Is the ops agent gated? Review-mode response plans alone did not pause RunAzCliWriteCommands for the subagent (the S06
+# rollback ran with approval = null); configure-sre-agent.ps1 sets a global 'ask' tool access policy that does.
+function Test-ApprovalGate([hashtable]$Outputs, [string]$AgentKey = 'ops') {
+    $ep = $Outputs["sre_${AgentKey}_agent_endpoint"]; $name = $Outputs["sre_${AgentKey}_agent_name"]
+    if (-not $ep) { return $true }
+    try { $perm = (Invoke-SreApi -Method Get -Endpoint $ep -Path '/api/v2/agent/settings/global').permissions }
+    catch { Write-Warn2 "Could not read the tool access policy of ${name}: $_"; return $false }
+    $gated = ('RunAzCliWriteCommands' -in @($perm.ask)) -and -not (@($perm.allow) | Where-Object { 'RunAzCliWriteCommands' -like $_ })
+    if ($gated) { Write-Ok "Approval gate on: $name proposes the fix and waits for Approve (Review mode + 'ask' on RunAzCliWriteCommands)." }
+    else {
+        Write-Warn2 "No approval gate on ${name}: with the remediation roles (enable-sre-remediation.ps1) it fixes the incident by itself"
+        Write-Warn2 '  ~5-10 min after the alert, and the errors stop. Restore the gate: ./scripts/configure-sre-agent.ps1 (default -WriteApproval Ask).'
+    }
+    return $gated
+}
+
+# Successful Azure writes/deletes made by either SRE agent's identities in a resource group since $Since (UTC).
+function Get-AgentWrites([hashtable]$Outputs, [string]$ResourceGroup, [datetime]$Since) {
+    $ids = @{}
+    foreach ($k in 'ops', 'dr') {
+        foreach ($n in "sre_${k}_principal_id", "sre_${k}_system_principal_id") { if ($Outputs[$n]) { $ids[([string]$Outputs[$n]).ToLower()] = $Outputs["sre_${k}_agent_name"] } }
+    }
+    if (-not $ids.Count) { return @() }
+    $ev = @(Invoke-Az @('monitor', 'activity-log', 'list', '-g', $ResourceGroup, '--start-time', $Since.ToString('yyyy-MM-ddTHH:mm:ssZ'), '--max-events', '1000') -AllowFail)
+    return @($ev | Where-Object {
+            $_ -and $_['caller'] -and $ids.ContainsKey(([string]$_['caller']).ToLower()) -and
+            $_['status']['value'] -in @('Succeeded', 'Accepted') -and ([string]$_['operationName']['value']) -match '/(write|delete|action)$'
+        } | ForEach-Object {
+            [pscustomobject]@{
+                Time      = ([datetime]$_['eventTimestamp']).ToUniversalTime().ToString('HH:mm:ss')
+                Agent     = $ids[([string]$_['caller']).ToLower()]
+                Operation = $_['operationName']['value']
+                Resource  = ([string]$_['resourceId']).Split('/')[-1]
+            }
+        } | Sort-Object Time, Operation, Resource -Unique)
 }
 
 # Zone posture of the request path per region (S09). Read-only.

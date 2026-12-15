@@ -17,6 +17,7 @@ Write-ScenarioBanner -Id 'S07' -Title 'Latency degradation (East US 2)' -Action 
     -Expected 'app-lab-orders-latency-eus2 fires -> sre-ops-eus2 shows p95 per operation from APIM gateway logs, locates the time in the backend (not APIM), and proposes a rollback/restart. Not a failover trigger; if asked, the DR agent says the region is healthy.'
 
 if ($WhatIf) { Write-Info "WhatIf: az containerapp update -n $app -g $($o['rg_primary']) --set-env-vars FAULT_LATENCY_MS=$LatencyMs"; return }
+Test-ApprovalGate $o | Out-Null
 Set-ScenarioState 'S07' @{ latencyMs = $LatencyMs; previousVersion = (Get-AcaEnvValue $o['rg_primary'] $app 'APP_VERSION'); injectedAt = (Get-Date).ToUniversalTime().ToString('o') }
 Invoke-Az @('containerapp', 'update', '-g', $o['rg_primary'], '-n', $app, '--set-env-vars', "FAULT_LATENCY_MS=$LatencyMs") | Out-Null
 Write-Ok "Primary orders-api: FAULT_LATENCY_MS=$LatencyMs (new revision)"

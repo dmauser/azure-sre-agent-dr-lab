@@ -49,6 +49,12 @@
 .PARAMETER ResponsePlanMode
   Agent mode of the DR incident response plan (default Review).
 
+.PARAMETER WriteApproval
+  Ask (default): global tool access policy 'ask' on RunAzCliWriteCommands / RunKubectlWriteCommand on each agent, so a
+  Review-mode investigation pauses with Approve/Deny before any Azure write (Autonomous plans still auto-approve).
+  Without it the subagents executed writes (e.g. the S06 rollback) with no approval even in Review mode.
+  Off: removes those two entries (other policy entries are preserved) - the agent self-heals when it holds write RBAC.
+
 .EXAMPLE
   ./scripts/configure-sre-agent.ps1
   ./scripts/configure-sre-agent.ps1 -Agent dr -EnableA2ATool
@@ -61,7 +67,8 @@ param(
     [switch]$EnableA2ATool,
     [switch]$SkipA2A,
     [switch]$ForceKnowledge,
-    [ValidateSet('Review', 'Autonomous', 'ReadOnly')][string]$ResponsePlanMode = 'Review'
+    [ValidateSet('Review', 'Autonomous', 'ReadOnly')][string]$ResponsePlanMode = 'Review',
+    [ValidateSet('Ask', 'Off')][string]$WriteApproval = 'Ask'
 )
 
 . "$PSScriptRoot\lib\common.ps1"
@@ -140,6 +147,9 @@ function Get-Names([string]$Endpoint, [string]$Collection) {
 }
 
 # ------------------------------------------------------------ definitions ----
+
+# Tools that change Azure resources: a global 'ask' tool access policy makes the agent pause for approval in Review mode.
+$script:gatedWriteTools = @('RunAzCliWriteCommands', 'RunKubectlWriteCommand')
 
 $readTools = @('RunAzCliReadCommands', 'QueryLogAnalyticsByWorkspaceId', 'QueryLogAnalyticsByResourceId', 'QueryAppInsightsByAppId', 'SearchMemory', 'SearchIncidentKnowledge')
 $writeTools = @('RunAzCliReadCommands', 'RunAzCliWriteCommands', 'QueryLogAnalyticsByWorkspaceId', 'QueryLogAnalyticsByResourceId', 'QueryAppInsightsByAppId', 'SearchMemory', 'SearchIncidentKnowledge', 'ManageInvestigationRecord', 'PlotAreaChartWithCorrelation')
@@ -272,6 +282,26 @@ foreach ($key in $agents.Keys) {
         continue
     }
 
+    # Approval gate. The incident plans run in Review mode, but Review alone did NOT pause RunAzCliWriteCommands for
+    # the subagents (observed: the ops agent rolled back orders-api with approval = null). A global 'ask' tool access
+    # policy is the deterministic gate: Review -> the agent pauses for Approve/Deny; Autonomous -> auto-approved.
+    Write-Step "[$($ag.name)] Tool access policy (write approval: $WriteApproval)"
+    try {
+        $gUri = "$ep/api/v2/agent/settings/global"
+        $g = Invoke-WebRequest -Uri $gUri -Headers @{ Authorization = "Bearer $(Get-SreToken)" } -TimeoutSec 60
+        # The settings document is optimistic-concurrency protected: If-Match <ETag> to update, '*' only to create.
+        $etag = "$($g.Headers.ETag)"; if (-not $etag) { $etag = '*' }
+        $settings = $g.Content | ConvertFrom-Json
+        if (-not $settings.PSObject.Properties['permissions']) { $settings | Add-Member permissions ([pscustomobject]@{}) }
+        $perm = $settings.permissions
+        $allow = @($perm.allow | Where-Object { $_ }); $deny = @($perm.deny | Where-Object { $_ })
+        $ask = @($perm.ask | Where-Object { $_ -and $_ -notin $script:gatedWriteTools })
+        if ($WriteApproval -eq 'Ask') { $ask += $script:gatedWriteTools }
+        $settings.permissions = [ordered]@{ allow = @($allow); ask = @($ask); deny = @($deny) }
+        Invoke-SreApi -Method Put -Endpoint $ep -Path '/api/v2/agent/settings/global' -Body $settings -Headers @{ 'If-Match' = $etag } | Out-Null
+        Write-Ok "ask: $(if ($ask) { $ask -join ', ' } else { '(none)' })"
+    } catch { Write-Warn2 "Could not set the tool access policy: $_ (portal: Settings > Permissions > Ask: $($script:gatedWriteTools -join ', '))" }
+
     Write-Step "[$($ag.name)] Common prompts"
     foreach ($n in $p.prompts) {
         $s = Get-Spec "common-prompts\$n.md"
@@ -298,6 +328,8 @@ foreach ($key in $agents.Keys) {
                 handoffDescription = $s.description
                 handoffs           = @()
                 tools              = @($sa.tools | Select-Object -Unique)
+                # 'Autonomous' lets the subagent run its tools without per-call prompts; writes are still gated by
+                # the global 'ask' tool access policy set above (-WriteApproval Ask), not by this field or Review mode.
                 agentType          = 'Autonomous'
                 temperature        = 0.2
                 enableSkills       = $true
