@@ -387,21 +387,32 @@ function Show-InRegionStatus([hashtable]$Outputs, [string]$Id, [string]$Title, [
     $w = @(Get-AgentWrites $Outputs $Outputs['rg_primary'] $since)
     if ($w.Count) {
         $w | Format-Table Time, Agent, Operation, Resource -AutoSize | Out-String -Width 200 | Write-Host
-        Write-Warn2 "An SRE agent changed the environment (e.g. rolled back the release): that is why the errors stopped. Check its thread for the approval; with no approval it ran unattended - run ./scripts/configure-sre-agent.ps1 to restore the ask policy."
+        Write-Warn2 "An SRE agent changed the environment (e.g. rolled back the release): that is why the errors stopped. Check its thread: approved there (Review: Approve button; Autonomous: 'approve' in the chat), or unattended if the ask policy was off."
     } elseif ($injectedAt) { Write-Ok 'No agent writes - the fault is still in place until someone approves the proposed fix (or you run reset.ps1).' }
     else { Write-Ok 'No agent writes in this window.' }
     Test-ApprovalGate $Outputs | Out-Null
 }
 
-# Is the ops agent gated? Review-mode response plans alone did not pause RunAzCliWriteCommands for the subagent (the S06
-# rollback ran with approval = null); configure-sre-agent.ps1 sets a global 'ask' tool access policy that does.
+# Is the ops agent gated? With the 'ask' policy set by configure-sre-agent.ps1, a Review-mode thread turns every Azure
+# write into an approval that only a human can grant in sre.azure.com / Teams. An Autonomous response plan raises no
+# approval: the agent runs the fix itself once "approve" is typed in its thread (or unprompted, if its prompt allows).
 function Test-ApprovalGate([hashtable]$Outputs, [string]$AgentKey = 'ops') {
     $ep = $Outputs["sre_${AgentKey}_agent_endpoint"]; $name = $Outputs["sre_${AgentKey}_agent_name"]
     if (-not $ep) { return $true }
     try { $perm = (Invoke-SreApi -Method Get -Endpoint $ep -Path '/api/v2/agent/settings/global').permissions }
     catch { Write-Warn2 "Could not read the tool access policy of ${name}: $_"; return $false }
+    $plans = @()
+    try { $plans = @((Invoke-SreApi -Method Get -Endpoint $ep -Path '/api/v2/extendedAgent/incidentFilters').value | ForEach-Object { $_ }) } catch { }
+    $auto = @($plans | Where-Object { $_.properties.agentMode -eq 'Autonomous' } | ForEach-Object { $_.name })
+    $noMerge = @($plans | Where-Object { $_.properties.mergeEnabled -eq $false } | ForEach-Object { $_.name })
+    if ($noMerge.Count) { Write-Info "Reinvestigation cooldown off on $($noMerge -join ', '): every alert opens a new thread." }
+    if ($auto.Count) {
+        Write-Warn2 "Response plan $($auto -join ', ') on $name is Autonomous: the agent executes the fix itself (no portal approval)."
+        Write-Warn2 '  Back to Review afterwards: ./scripts/configure-sre-agent.ps1 -Agent ops -SkipA2A'
+        return $false
+    }
     $gated = ('RunAzCliWriteCommands' -in @($perm.ask)) -and -not (@($perm.allow) | Where-Object { 'RunAzCliWriteCommands' -like $_ })
-    if ($gated) { Write-Ok "Approval gate on: $name proposes the fix and waits for Approve (Review mode + 'ask' on RunAzCliWriteCommands)." }
+    if ($gated) { Write-Ok "Approval gate on: $name proposes the fix and waits for Approve in sre.azure.com (Review mode + 'ask' on RunAzCliWriteCommands)." }
     else {
         Write-Warn2 "No approval gate on ${name}: with the remediation roles (enable-sre-remediation.ps1) it fixes the incident by itself"
         Write-Warn2 '  ~5-10 min after the alert, and the errors stop. Restore the gate: ./scripts/configure-sre-agent.ps1 (default -WriteApproval Ask).'

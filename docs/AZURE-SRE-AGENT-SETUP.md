@@ -364,11 +364,22 @@ allow/ask/deny entries):
 ./scripts/configure-sre-agent.ps1 -WriteApproval Off  # remove the ask rule (unattended fixes - not recommended)
 ```
 
-Policies are evaluated deny → allow → ask; an ask rule pauses for **Approve** in Review mode and is auto-approved in
-Autonomous mode. Under the hood: `GET`/`PUT {agentEndpoint}/api/v2/agent/settings/global` with
+Policies are evaluated deny → allow → ask. In **Review** mode an ask rule turns the write into an approval object
+with an on-behalf-of ARM scope. Only the **Approve** button in sre.azure.com (or Teams) grants it: "approve" typed in
+the chat does not, and `POST /api/v1/approvals/{id}/approve` returns 405 (tested 2026-12-16). In **Autonomous** mode
+no approval is raised. The lab's investigator prompts still propose the change and wait for "approve" in the thread,
+and the agent then runs it with its own identity. To rehearse that, see
+[S06 — Let the agent remediate](scenarios/06-bad-release.md#let-the-agent-remediate-no-portal-click):
+
+```powershell
+./scripts/configure-sre-agent.ps1 -Agent ops -SkipA2A -ResponsePlanMode Autonomous -ReinvestigationCooldownHours 0
+./scripts/configure-sre-agent.ps1 -Agent ops -SkipA2A   # restore: Review, cooldown 1 h
+```
+
+Under the hood: `GET`/`PUT {agentEndpoint}/api/v2/agent/settings/global` with
 `{"permissions":{"allow":[],"ask":[],"deny":[]}}` and an `If-Match` header (the current ETag, or `*` on first
-create). The S06/S07/S08 `inject.ps1` scripts check the gate and warn when it is off; their `verify.ps1` lists every
-write the agents made since the inject.
+create). The S06/S07/S08 `inject.ps1` scripts check the gate, and warn when it is off or the plan is Autonomous.
+Their `verify.ps1` lists every write the agents made since the inject.
 
 ## 9. Cost guard-rails
 

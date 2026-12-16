@@ -228,13 +228,50 @@ operation, application stack trace naming the new version, regional signals gree
 It does **not** touch DNS, Front Door, App Gateway or the DR region, and does not propose a failover.
 
 > [!IMPORTANT]
-> **The approval gate is a tool access policy, not the run mode alone.** In a live run the ops agent executed
-> `az containerapp revision copy` about two minutes after the alert with **no approval** — the thread was in Review
-> mode, but nothing paused the subagent's `RunAzCliWriteCommands` call. The 500s stopped on their own and the
-> incident looked "undetected". `./scripts/configure-sre-agent.ps1` now sets a global **ask** policy on
-> `RunAzCliWriteCommands` and `RunKubectlWriteCommand` for both agents (`-WriteApproval Ask`, the default), so every
-> Azure or Kubernetes write waits for **Approve** in the thread. `inject.ps1` checks the gate before injecting and
-> warns when it is off.
+> **How the approval gate really behaves (re-tested 2026-12-16).** `./scripts/configure-sre-agent.ps1` sets a
+> global **ask** policy on `RunAzCliWriteCommands` and `RunKubectlWriteCommand` for both agents (`-WriteApproval Ask`,
+> the default). With it, a **Review**-mode thread turns the agent's `az containerapp update` into an approval object
+> that **only a human can grant** with the **Approve** button in sre.azure.com (or Teams). Typing "approve" in the
+> chat makes the agent re-issue the command, but the command stays `Pending`. The REST route
+> `POST /api/v1/approvals/{id}/approve` returns **405**. An earlier build of the service let a Review thread run the
+> rollback with `approval = null`, so `inject.ps1` still checks the gate before it injects.
+
+### Let the agent remediate (no portal click)
+
+To watch `sre-ops-eus2` run the rollback itself, switch the ops response plan to **Autonomous**. Also turn the
+reinvestigation cooldown off, so the next alert opens a new thread instead of merging into the last one (see the
+lessons below):
+
+```powershell
+./scripts/enable-sre-remediation.ps1                    # once: Contributor on orders-api for the ops identity
+./scripts/configure-sre-agent.ps1 -Agent ops -SkipA2A -ResponsePlanMode Autonomous -ReinvestigationCooldownHours 0
+./scenarios/s06-bad-release/inject.ps1                  # warns: "Response plan ... is Autonomous"
+# ~7 min later the agent posts its diagnosis and the proposed command, then waits for "approve":
+./scripts/ask-agent.ps1 -Agent ops -ThreadId <thread-id> -Message 'approve - run the proposed update and verify recovery.'
+./scenarios/s06-bad-release/verify.ps1                  # Agent = sre-ops-eus2 on the containerApps/write
+./scripts/configure-sre-agent.ps1 -Agent ops -SkipA2A   # back to Review, cooldown 1 h
+```
+
+The investigator prompt keeps the **propose → "approve" → execute** discipline in Autonomous mode, too. The
+difference is that the chat reply is enough: the agent runs the write with its own managed identity, with no
+approval object. It then verifies recovery from the gateway logs and posts the final report.
+
+Measured end to end (16 Dec 2026, about 1 rps of load):
+
+| Step | Time (UTC) | Δ |
+|---|---|---|
+| `inject.ps1` (revision `0000026`, 1.4.0, `FAULT_ERROR_RATE=0.4`) | 16:16:22 | — |
+| First 5xx in the gateway logs | 16:17 | +1 min |
+| `app-lab-orders-5xx-eus2` fired | 16:23:31 | +7.2 min |
+| Thread created (Autonomous) | 16:24:20 | +49 s |
+| Diagnosis and proposal posted (classified *bad release*, DR agent not needed) | 16:26:15 | +1.9 min |
+| "approve" typed → agent runs `az containerapp update … --remove-env-vars FAULT_ERROR_RATE --set-env-vars APP_VERSION=1.0.0` | 16:26:45 → 16:26:48 | +3 s |
+| Revision `0000027` (1.0.0) active; last 5xx minute | 16:26:59 / 16:27 | +11 s |
+| Agent posts verification (0 × 5xx out of 295 calls from 16:28) and the incident report | 16:35:20 | +8.5 min (verification window) |
+
+**Time to mitigate after approval: 14 s. Fault to recovery: about 11 min**, most of it alert latency. The agent
+waited for gateway-log ingestion before it declared recovery. The alert itself auto-resolves about 20–30 min after
+the errors stop, or `reset.ps1` closes it.
 
 ### Expected agent output (illustrative)
 
@@ -285,10 +322,11 @@ Time     Agent        Operation                         Resource
     !!  An SRE agent changed the environment (e.g. rolled back the release): that is why the errors stopped.
 ```
 
-Restore the gate with `./scripts/configure-sre-agent.ps1 -Agent ops` (or remove the write roles with
-`./scripts/enable-sre-remediation.ps1 -Remove`), run `reset.ps1`, wait for `app-lab-orders-5xx-eus2` to resolve, and
-inject again. Re-injecting within an hour of the previous alert lands in the **same** incident thread (merge window
-`mergeWindowHours=1`).
+Restore the gate with `./scripts/configure-sre-agent.ps1 -Agent ops -SkipA2A`. Running it without
+`-ResponsePlanMode` puts the plan back to Review; `./scripts/enable-sre-remediation.ps1 -Remove` removes the write
+roles. Then run `reset.ps1`, wait for `app-lab-orders-5xx-eus2` to resolve, and inject again. Re-injecting within an
+hour of the previous alert lands in the **same** incident thread and starts no new investigation (merge window
+`mergeWindowHours=1`). Use `-ReinvestigationCooldownHours 0` for back-to-back runs.
 
 | Check | During the incident | After the rollback |
 |---|---|---|
@@ -370,6 +408,9 @@ Live rehearsal results:
 | 2026-12-15 | Fault masked by unattended fix → fixed | **Inject** 18:12:42 from the controller (revision `0000010`, 1.4.0). **Alert** 18:18:34; thread 18:19:50. At **18:21:16** the subagent ran `az containerapp revision copy --from-revision orders-api--0000009` with `approval: null` although the thread was in Review mode (the agent held the opt-in Contributor). The 500s stopped and the incident looked undetected. **Fix:** global ask policy on the write tools (`configure-sre-agent.ps1 -WriteApproval Ask`), gate check in `inject.ps1`, agent-write detection in `verify.ps1`. |
 | 2026-12-15 | Pass (gate holds) | **Re-test** with the ask policy. **Inject** 19:22 (revision `0000012`); `inject.ps1` confirmed the gate. **Alert** 19:28:41; thread 19:29:30. Agent classified a bad release in ~80 s and stopped: *"I haven't made any change; the rollback below needs your approval."* `verify.ps1`: `getOrder` 232 / 648 5xx (36 %), no agent writes, no `dr-lab-*` alert. Reset removed `FAULT_ERROR_RATE`, `APP_VERSION` back to 1.0.0. |
 | 2026-12-16 | ✅ Pass (re-arm and stale alerts) | Root cause of a report that a re-run S06 *stopped detecting* the 500s: the first run's `app-lab-orders-5xx-eus2` was still **Fired**, so the stateful rule raised no new alert and the agent got no new incident, although the 500s were real. Fixes: `inject.ps1` checks the rule is re-armed, `verify.ps1` separates **current** from **stale** alerts and starts the gateway window at the inject, resets close the alerts. Re-test from the controller code: inject 78 s (revision rollout and load start in parallel), alert ~4.7 min later, verify passed. A second inject in the same window warned *still Fired … will NOT raise a new alert* and verify failed with a clear stale-alert message. Reset 87 s: rolled back to 1.0.0 and closed 5 alerts. |
+| 2026-12-16 | ⚠️ Blocked (Review approval) | Agent-remediation test, Review plan. The alert fired 4.6 min after the inject and the thread opened 54 s later. The agent diagnosed the fault in about 80 s (revision `0000022`, 1.4.0, `FAULT_ERROR_RATE`, only `getOrder` affected, probes green, DR agent not called) and proposed `az containerapp update`. "Approve" typed in the chat raised an approval object that every REST route rejected with 405. With the ask policy removed, the CLI execution stayed `Pending`: a Review thread needs the portal **Approve** click. |
+| 2026-12-16 | ⚠️ No investigation (merge window) | Re-inject 31 min after the reset, with the plan Autonomous. The alert fired and was Acknowledged but merged into the 14:44 thread (`mergeWindowHours=1`), with no new messages. Led to `-ReinvestigationCooldownHours`. |
+| 2026-12-16 | ✅ Pass (agent remediated) | Autonomous plan, cooldown off. Alert at +7.2 min and thread at +49 s. Diagnosis in 1.9 min; "approve" sent through the data-plane API; the agent ran the rollback 3 s later (revision `0000027`, 1.0.0). It verified 0 × 5xx out of 295 calls and posted the report. `verify.ps1`: caller `sre-ops-eus2`, no `dr-lab-*` alert, probes green. The plan was restored to Review with a 1 h cooldown. |
 
 ### Lessons from the rehearsal
 
@@ -383,5 +424,14 @@ Live rehearsal results:
   enough to say "not regional".
 - **Review mode is not an approval gate for subagent writes.** Only a tool access policy (`ask`) reliably pauses
   `RunAzCliWriteCommands`. Keep it on whenever `enable-sre-remediation.ps1` has granted write roles.
+- **A Review approval needs a human in the portal.** With the ask policy present, the write becomes an approval
+  object with an on-behalf-of ARM scope. Every REST approve route returns 405, and "approve" typed in the chat does
+  not grant it. For an unattended, agent-executed fix, use an **Autonomous** response plan (see *Let the agent
+  remediate*).
+- **The reinvestigation cooldown silently swallows re-runs.** A second alert within `mergeWindowHours` (1 h) of
+  the first was *Acknowledged* but merged into the old thread, so no investigation ran. Use
+  `-ReinvestigationCooldownHours 0` while rehearsing.
+- **The agent remembers.** Its memory (`debugging.md`) recorded each drill. In the final run it named the repeat
+  manual writes and recommended a release gate that blocks `FAULT_*` variables.
 
 [← 05](05-full-region-failure.md) · [Index](README.md) · [07 →](07-latency-degradation.md)

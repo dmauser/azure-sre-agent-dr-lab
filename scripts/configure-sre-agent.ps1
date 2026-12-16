@@ -47,17 +47,30 @@
   Re-uploads knowledge files that already exist.
 
 .PARAMETER ResponsePlanMode
-  Agent mode of the DR incident response plan (default Review).
+  Agent mode of the incident response plan (default Review). Always applied to the DR plan; applied to the ops plan
+  only when passed explicitly.
+  Review: every incident thread is pinned to Review mode; each Azure write becomes a pending approval that only a
+  human can grant in sre.azure.com (or Teams). It cannot be approved over REST or by typing "approve" in the chat.
+  Autonomous: the agent executes its own writes. The investigator prompts still make it propose the change and wait
+  for "approve" in the thread; once that is typed (portal chat or ./scripts/ask-agent.ps1) it runs the fix itself.
+  Run without -ResponsePlanMode afterwards to put the ops plan back to Review.
+
+.PARAMETER ReinvestigationCooldownHours
+  Portal 'Alert reinvestigation cooldown' (merge window) on the incident response plans. A new alert matching the
+  plan within this window is merged into the existing thread and starts NO new investigation. 0 turns it off (for
+  back-to-back demos); omit to keep the default from the plan file (1 h).
 
 .PARAMETER WriteApproval
   Ask (default): global tool access policy 'ask' on RunAzCliWriteCommands / RunKubectlWriteCommand on each agent, so a
-  Review-mode investigation pauses with Approve/Deny before any Azure write (Autonomous plans still auto-approve).
-  Without it the subagents executed writes (e.g. the S06 rollback) with no approval even in Review mode.
-  Off: removes those two entries (other policy entries are preserved) - the agent self-heals when it holds write RBAC.
+  Review-mode investigation pauses with Approve/Deny before any Azure write. Autonomous plans do not raise an
+  approval (observed 2026-12: the write ran 3 s after "approve" in the chat with the policy present).
+  Off: removes those two entries (other policy entries are preserved).
 
 .EXAMPLE
   ./scripts/configure-sre-agent.ps1
   ./scripts/configure-sre-agent.ps1 -Agent dr -EnableA2ATool
+  ./scripts/configure-sre-agent.ps1 -Agent ops -SkipA2A -ResponsePlanMode Autonomous -ReinvestigationCooldownHours 0
+  ./scripts/configure-sre-agent.ps1 -Agent ops -SkipA2A     # back to Review, cooldown 1 h
 #>
 [CmdletBinding()]
 param(
@@ -68,7 +81,8 @@ param(
     [switch]$SkipA2A,
     [switch]$ForceKnowledge,
     [ValidateSet('Review', 'Autonomous', 'ReadOnly')][string]$ResponsePlanMode = 'Review',
-    [ValidateSet('Ask', 'Off')][string]$WriteApproval = 'Ask'
+    [ValidateSet('Ask', 'Off')][string]$WriteApproval = 'Ask',
+    [ValidateRange(0, 24)][int]$ReinvestigationCooldownHours = -1
 )
 
 . "$PSScriptRoot\lib\common.ps1"
@@ -282,9 +296,9 @@ foreach ($key in $agents.Keys) {
         continue
     }
 
-    # Approval gate. The incident plans run in Review mode, but Review alone did NOT pause RunAzCliWriteCommands for
-    # the subagents (observed: the ops agent rolled back orders-api with approval = null). A global 'ask' tool access
-    # policy is the deterministic gate: Review -> the agent pauses for Approve/Deny; Autonomous -> auto-approved.
+    # Approval gate. Earlier the ops agent rolled back orders-api with approval = null; a global 'ask' tool access
+    # policy is the deterministic gate for Review threads (the write becomes a pending approval that only a human can
+    # grant in sre.azure.com or Teams - the approve REST route returns 405). Autonomous plans raise no approval.
     Write-Step "[$($ag.name)] Tool access policy (write approval: $WriteApproval)"
     try {
         $gUri = "$ep/api/v2/agent/settings/global"
@@ -387,11 +401,12 @@ foreach ($key in $agents.Keys) {
             priorities                        = @($f.priorities)
             titleContains                     = $f.titleContains
             handlingAgent                     = $f.handlingAgent
-            agentMode                         = if ($key -eq 'dr') { $ResponsePlanMode } else { $f.agentMode }
+            # DR always follows -ResponsePlanMode; the ops plan keeps its own default unless -ResponsePlanMode is passed.
+            agentMode                         = if ($key -eq 'dr' -or $PSBoundParameters.ContainsKey('ResponsePlanMode')) { $ResponsePlanMode } else { $f.agentMode }
             maxAutomatedInvestigationAttempts = [int]($f.maxAutomatedInvestigationAttempts ?? 1)
             # Portal 'Alert reinvestigation cooldown'.
-            mergeEnabled                      = [bool]($f.mergeEnabled ?? $true)
-            mergeWindowHours                  = [int]($f.mergeWindowHours ?? 1)
+            mergeEnabled                      = if ($PSBoundParameters.ContainsKey('ReinvestigationCooldownHours')) { $ReinvestigationCooldownHours -gt 0 } else { [bool]($f.mergeEnabled ?? $true) }
+            mergeWindowHours                  = if ($PSBoundParameters.ContainsKey('ReinvestigationCooldownHours') -and $ReinvestigationCooldownHours -gt 0) { $ReinvestigationCooldownHours } else { [int]($f.mergeWindowHours ?? 1) }
         }
         # The incident platform finishes provisioning after the agent: retry for up to ~2.5 minutes.
         try {
@@ -482,8 +497,10 @@ Write-Host @"
      (investigation ~12-35 AAU, approved failover ~30-87 AAU, daily readiness task ~10 AAU). The always-on charge
      (4 AAU/agent-hour, ~USD 292/agent/month) is billed until the agent is deleted - stopping does not stop it.
 
-  4. Approvals: agents run in Review mode. Approve in the chat, or connect Microsoft Teams (Settings > Connectors)
-     - approvers need the SRE Agent Administrator role on the agent.
+  4. Approvals: incident threads run in Review mode - approve each write in the sre.azure.com thread (the Approve
+     button; typing "approve" or calling the REST API does not grant it), or connect Microsoft Teams (Settings >
+     Connectors). Approvers need the SRE Agent Administrator role on the agent. For an agent-executed fix without a
+     portal click: -ResponsePlanMode Autonomous -ReinvestigationCooldownHours 0, then re-run without them.
 
   5. Remediation permissions (failover writes are opt-in): ./scripts/enable-sre-remediation.ps1
 "@

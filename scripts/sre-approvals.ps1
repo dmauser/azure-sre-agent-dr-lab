@@ -12,9 +12,15 @@
       approval object. Tested: the data plane exposes no REST route to approve these (every candidate id on
       POST /api/v1/approvals/{id}/approve returns 405). They are listed and must be approved in the portal or
       Teams - or, for an unattended rehearsal, run the break-glass scripts (failover.ps1 / failback.ps1).
-    * Approval objects (message.approval.status = Pending | PendingAuthorization, e.g. MCP/tool approvals).
-      With -Approve, those whose command matches the runbook allow-list are approved through
-      POST /api/v1/approvals/{id}/approve (the Azure MCP server route); anything else is left for a human.
+    * Approval objects (message.approval.status = Pending | PendingAuthorization). With the 'ask' tool access
+      policy, a Review-mode Az CLI write raises one (approval.promotionPattern RunAzCliWriteCommands(...),
+      oboTokenScope = ARM): the portal grants it with the approver's own on-behalf-of token. Tested 2026-12:
+      POST /api/v1/approvals/{id}/approve (the Azure MCP server route) also returns 405 for these, so -Approve
+      only succeeds on service versions that still accept it; otherwise approve in the portal or Teams.
+
+  For an agent-executed fix without a portal click, switch the response plan to Autonomous instead:
+  ./scripts/configure-sre-agent.ps1 -Agent ops -SkipA2A -ResponsePlanMode Autonomous -ReinvestigationCooldownHours 0
+  (the agent runs its proposed command once "approve" is typed in the thread), then re-run without those switches.
 
   Use -Watch to keep polling for a period.
 
