@@ -233,7 +233,7 @@ const appAlert = (kind: AlertKind) => ruleName(kind, 'primary');
 const LOAD_MINUTES = 30;
 
 /**
- * Stateful alert rules raise ONE alert and stay Fired until three clean evaluations (~15-20 min after the fault
+ * Stateful alert rules raise ONE alert and stay Fired until three clean evaluations (~20-30 min after the fault
  * is gone). A re-inject inside that window raises no new alert, so the agent gets no new incident. The controller
  * remembers when each rule's scenario was injected (in memory: lost on restart) to tell this inject's alert from a stale one.
  */
@@ -252,7 +252,7 @@ async function checkRearmed(say: Logger, rule: string): Promise<void> {
     if (stale)
       say(
         'warn',
-        `${stale.name} is still Fired from ${stale.firedAt} (${stale.state}): the rule raises NO new alert, so the agent gets no new incident, until it auto-resolves (~15-20 min after the previous fault ended). Reset, wait for Resolved, then inject again.`,
+        `${stale.name} is still Fired from ${stale.firedAt} (${stale.state}): the rule raises NO new alert, so the agent gets no new incident, until it auto-resolves (~20-30 min after the previous fault ended). Reset, wait for Resolved, then inject again.`,
       );
     else say('ok', `${rule} is armed (no Fired alert): this inject raises a new alert and incident`);
   } catch (error) {
@@ -283,7 +283,7 @@ async function closeScenarioAlerts(say: Logger, rules: string[]): Promise<void> 
       }
     }
     if (open.some((a) => a.condition === 'Fired'))
-      say('info', 'Closed is a workflow state: the rule re-arms only when the condition auto-resolves (~15-20 min). Wait for that before the next inject.');
+      say('info', 'Closed is a workflow state: the rule re-arms only when the condition auto-resolves (~20-30 min). Wait for that before the next inject.');
   } catch (error) {
     say('warn', `Could not read alerts: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -359,7 +359,7 @@ async function verifyInRegion(say: Logger, snap: Snapshot | undefined, expectedA
       Boolean(expected),
       `${expectedAlert} fired at ${expected?.firedAt}`,
       stale
-        ? `${expectedAlert} is still Fired from ${stale.firedAt}, BEFORE this inject: no new alert/incident until it auto-resolves (~15-20 min). Reset, wait, inject again.`
+        ? `${expectedAlert} is still Fired from ${stale.firedAt}, BEFORE this inject: no new alert/incident until it auto-resolves (~20-30 min). Reset, wait, inject again.`
         : `${expectedAlert} not fired yet (log alerts evaluate every 5 min; allow ~5-12 min of load)`,
     ),
     check(say, firedDr.length === 0, 'No dr-lab-* alert fired (not a regional incident)', `dr-lab-* alerts fired: ${firedDr.map((a) => a.name).join(', ')}`),
@@ -563,7 +563,7 @@ async function s10Verify(say: Logger, snap: Snapshot | undefined): Promise<boole
       current.length > 0,
       `${current.map((a) => a.name).join(', ')} fired for this inject`,
       stale
-        ? `${stale.name} is still Fired from ${stale.firedAt}, BEFORE this inject: no new alert/incident until it auto-resolves (~15-20 min)`
+        ? `${stale.name} is still Fired from ${stale.firedAt}, BEFORE this inject: no new alert/incident until it auto-resolves (~20-30 min)`
         : 'No app-lab-client-* alert yet (evaluation window + ingestion lag: ~3-6 min for auth failures, ~5-15 min for expiry)',
     ),
     check(say, firedDr.length === 0, 'No dr-lab-* alert fired (expected: failing over would not fix identity)', `dr-lab-* alerts fired: ${firedDr.map((a) => a.name).join(', ')} - an identity failure must NOT trip DR alerts`),

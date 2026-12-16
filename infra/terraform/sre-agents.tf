@@ -218,6 +218,25 @@ resource "azurerm_role_assignment" "sre_network_diagnostics" {
   principal_type     = "ServicePrincipal"
 }
 
+# Runbook smoke test (dr-runbook step 2, failback step 3): the agent runs /opt/lab/smoke.sh on the
+# on-prem VM through az vm run-command before every DNS cutover. Reader cannot do that (runCommand is a
+# POST action). The definition lives here; the assignment is opt-in with the other write roles, scoped
+# to the VM only, by scripts/enable-sre-remediation.ps1. Polling the async result needs
+# Microsoft.Compute/locations/operations/read, which the agents' subscription Reader already includes.
+resource "azurerm_role_definition" "sre_smoke_test" {
+  count       = var.deploy_sre_agents ? 1 : 0
+  name        = "${var.prefix}-sre-smoke-test-${local.s}"
+  scope       = "/subscriptions/${var.subscription_id}"
+  description = "DR lab SRE agents: run the runbook smoke test on the on-prem client VM (az vm run-command invoke). No other VM write."
+  permissions {
+    actions = [
+      "Microsoft.Compute/virtualMachines/read",
+      "Microsoft.Compute/virtualMachines/runCommand/action",
+    ]
+  }
+  assignable_scopes = [azurerm_resource_group.onprem.id]
+}
+
 # S10: the agents read Key Vault secret METADATA (versions, created/updated, expiry,
 # tags) to investigate client-app auth failures - never secret values.
 resource "azurerm_role_assignment" "sre_kv_reader" {

@@ -80,6 +80,7 @@ output "sre_dr_agent_name" { value = var.deploy_sre_agents ? azapi_resource.sre_
 output "sre_dr_agent_id" { value = var.deploy_sre_agents ? azapi_resource.sre_agent["dr"].id : "" }
 output "sre_dr_agent_endpoint" { value = var.deploy_sre_agents ? azapi_resource.sre_agent["dr"].output.properties.agentEndpoint : "" }
 output "sre_dr_principal_id" { value = var.deploy_sre_agents ? azurerm_user_assigned_identity.sre["dr"].principal_id : "" }
+output "sre_smoke_test_role_name" { value = var.deploy_sre_agents ? azurerm_role_definition.sre_smoke_test[0].name : "" }
 output "sre_ops_uami_id" { value = var.deploy_sre_agents ? azurerm_user_assigned_identity.sre["ops"].id : "" }
 output "sre_dr_uami_id" { value = var.deploy_sre_agents ? azurerm_user_assigned_identity.sre["dr"].id : "" }
 output "sre_dr_system_principal_id" { value = var.deploy_sre_agents ? azapi_resource.sre_agent["dr"].identity[0].principal_id : "" }

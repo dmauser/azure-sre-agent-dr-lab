@@ -299,7 +299,7 @@ export async function readAlerts(prefix = config.drAlertPrefix): Promise<AlertIt
 
 /**
  * Closes an alert (workflow state). This does NOT re-arm a stateful rule: it raises a new alert only
- * after monitorCondition goes back to Resolved (three clean evaluations, ~15-20 min).
+ * after monitorCondition goes back to Resolved (three clean evaluations, ~20-30 min).
  */
 export async function closeAlert(id: string): Promise<void> {
   await arm('POST', `${id}/changestate?api-version=${v.alerts}&newState=Closed`);

@@ -190,7 +190,7 @@ The scripts make this visible instead of silent:
 The Azure Monitor alert list is eventually consistent: a just-closed alert can still show *Acknowledged* for about a
 minute. The alert history (portal → alert → *History*) is authoritative.
 
-Re-run guidance: run `reset.ps1`, then wait until the scenario's alert shows **Resolved** (≈ 15–20 min for the 5-minute
+Re-run guidance: run `reset.ps1`, then wait until the scenario's alert shows **Resolved** (≈ 20–30 min for the 5-minute
 `app-lab-*` rules, ≈ 5–10 min for `dr-lab-api-unreachable-*`) before the next inject. To demo two scenarios
 back to back, use different ones — each scenario has its own rule.
 

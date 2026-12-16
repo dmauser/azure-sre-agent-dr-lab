@@ -13,6 +13,11 @@
     API Management Service Contributor      primary APIM instance (S08 policy fix)      x
     Contributor                             DR Container App                            x            x
     Contributor                             primary Container App                       x
+    <prefix>-sre-smoke-test (custom)        on-prem client VM (runbook smoke test)      x            x
+
+  The smoke-test role (defined in infra/terraform/sre-agents.tf) allows only VM read + runCommand/action, so the
+  agent can run /opt/lab/smoke.sh from on-prem before every DNS cutover (safety rule "smoke-test before cutover").
+  Without it, az vm run-command returns AuthorizationFailed and the agent falls back to gateway logs.
 
   Front Door stays read-only on purpose: it fails over and back by itself on health probes, and an origin
   enable/disable takes 3-20 min to propagate (rehearsal: it delayed recovery and flapped traffic). Earlier lab
@@ -58,6 +63,11 @@ $common = @(
     @{ role = 'API Management Service Contributor'; scope = $scopeDrApim },
     @{ role = 'Contributor'; scope = $scopeDrApp }
 )
+if ($o['sre_smoke_test_role_name'] -and $o['onprem_vm_id']) {
+    $common += @{ role = $o['sre_smoke_test_role_name']; scope = $o['onprem_vm_id'] }
+} else {
+    Write-Warn2 'Terraform output sre_smoke_test_role_name is missing (run terraform apply): the agents cannot run the runbook smoke test'
+}
 $agents = @(
     @{ name = $o['sre_ops_agent_name']; principal = $o['sre_ops_principal_id']; roles = $common + @(@{ role = 'Contributor'; scope = $scopePrimaryApp }, @{ role = 'API Management Service Contributor'; scope = $scopePrimaryApim }) },
     @{ name = $o['sre_dr_agent_name']; principal = $o['sre_dr_principal_id']; roles = $common }

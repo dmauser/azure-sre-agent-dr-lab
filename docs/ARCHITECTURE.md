@@ -319,8 +319,12 @@ sequenceDiagram
   AM->>DR: dr-lab-service-health-eastus2 (Sev1)
   DR->>DR: regional-failover: triage (probe, Service Health, AFD origins)
   DR-)OPS: A2A (RemoteAgent): "app errors / recent changes in East US 2?"
-  OPS--xDR: no answer (agent unavailable)
-  DR->>DR: record "ops agent unreachable" as an extra regional signal
+  alt -OpsAgentDown (A2A link disabled)
+    OPS--xDR: call refused
+    DR->>DR: record "ops agent unreachable" as an extra regional signal
+  else narrated (link up)
+    OPS-->>DR: primary-side evidence (read-only)
+  end
   DR->>H: Regional event, high confidence → runbook (warm DR, smoke test, DNS swap)
   H-->>DR: approve each step
   DR->>H: Mitigated: internal + internet served by Central US
@@ -519,7 +523,7 @@ investigation attempt, 1-hour merge window), handled by `app-incident-investigat
 | S02 | Service Health advisory | Row in `SimulatedServiceHealth_CL` (Advisory, Active, eastus2) | `dr-lab-service-health-eastus2` |
 | S03 | Major incident P1 | POST to the DR agent's HTTP trigger with an ITSM-style payload | HTTP trigger thread |
 | S04 | DR config drift | `APP_VERSION` of DR differs from primary | Daily readiness task |
-| S05 | Full East US 2 failure | S01 + on-prem↔eus2 peering disabled + `s05-deny-frontdoor` on `nsg-drlab-agw-eus2` + Service Health incident; ops agent narrated as unavailable | All of the above |
+| S05 | Full East US 2 failure | S01 + on-prem↔eus2 peering disabled + `s05-deny-frontdoor` on `nsg-drlab-agw-eus2` + Service Health incident; ops agent loss narrated, or simulated with `inject.ps1 -OpsAgentDown` (A2A link disabled) | All of the above |
 | S06 | Bad release | Primary orders-api: `APP_VERSION=1.4.0`, `FAULT_ERROR_RATE=0.4` (new revision); ~40 % HTTP 500 on `getOrder`; `/healthz` untouched; + `lab-load` | `app-lab-orders-5xx-eus2` |
 | S07 | Latency degradation | Primary orders-api: `FAULT_LATENCY_MS=2000` (±20 % jitter on `/orders*`); + `lab-load` | `app-lab-orders-latency-eus2` |
 | S08 | APIM throttling (drift) | Out-of-band operation policy on primary `getOrder`: `rate-limit-by-key` 5 / 60 s keyed on client IP (not in Terraform); + `lab-load` | `app-lab-orders-throttled-eus2` |

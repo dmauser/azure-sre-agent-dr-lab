@@ -153,7 +153,7 @@
   <rect x="40" y="755" width="1520" height="175" rx="12" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.6"/>
   <text x="60" y="782" font-size="15" font-weight="bold" fill="#DC2626" text-anchor="start">When East US 2 is completely down (S05)</text>
   <polygon points="399.2,764.0 392.0,775.7 397.4,775.7 394.7,785.6 403.7,772.1 398.3,772.1 401.9,764.0" fill="#DC2626" stroke="#FFFFFF" stroke-width="0.8"/>
-  <text x="60" y="812" font-size="12.5" font-weight="normal" fill="#1F2937" text-anchor="start">✖  sre-ops-eus2 is unavailable together with the primary workload</text>
+  <text x="60" y="812" font-size="12.5" font-weight="normal" fill="#1F2937" text-anchor="start">✖  sre-ops-eus2 may be lost with the primary workload: the DR agent never waits on it</text>
   <text x="60" y="834" font-size="12.5" font-weight="normal" fill="#1F2937" text-anchor="start">✖  A2A handoff cannot happen — and is not needed</text>
   <text x="60" y="856" font-size="12.5" font-weight="normal" fill="#1F2937" text-anchor="start">✔  sre-dr-cus, its identity, rg-drlab-dr-cus and the monitoring plane</text>
   <text x="60" y="878" font-size="12.5" font-weight="normal" fill="#1F2937" text-anchor="start">     (rg-drlab-global in Central US) are all outside the failed region</text>

@@ -203,12 +203,12 @@ inject now says so up front:
 
 ```text
 !!  app-lab-orders-5xx-eus2 is still Fired (raised 9 min ago, state Acknowledged). Azure Monitor will NOT raise a new alert
-!!    for this inject until it auto-resolves (~15-20 min after the errors stopped). ...
+!!    for this inject until it auto-resolves (~20-30 min after the errors stopped). ...
 ```
 
 and `verify.ps1` labels that alert **stale** (fired before the current inject) and does not count it as a pass.
 
-Fix: reset, wait until the alert shows *Resolved* (≈ 15–20 min for `app-lab-*`, ≈ 5–10 min for
+Fix: reset, wait until the alert shows *Resolved* (≈ 20–30 min for `app-lab-*`, ≈ 5–10 min for
 `dr-lab-api-unreachable-*`), then inject again. See
 [scenarios → Re-running a scenario](scenarios/README.md#re-running-a-scenario-alert-re-arm).
 
@@ -267,7 +267,8 @@ If ingestion is fine but nothing fires, open the alert rule → *Preview* the qu
 | 403 from DR agent | The ops principal lacks *SRE Agent Agent-to-Agent Caller* on `sre-dr-cus` |
 | DR thread sits on "Ask ops agent … (Running)" for 10+ min; posting returns 422 "agent is currently busy" | The A2A call hung (seen when the ops agent was busy with another thread). Run `./scripts/ask-agent.ps1 -ThreadId <id> -Cancel -Message 'The A2A call hung - continue without it.'` |
 | Ops `app-lab-*` incident thread stops after "List configured remote agents" (S06/S07 rehearsals: A2A `connection_unavailable`) | The investigator prompt now skips A2A when its own probes are green; re-run `configure-sre-agent.ps1 -Agent ops` if the agent still has the old prompt. Recover a stuck thread with `./scripts/ask-agent.ps1 -Agent ops -ThreadId <id> -Cancel -Message 'Do not call remote agents; continue with your own evidence.'` |
-| During S05 | Expected — the ops agent is treated as unavailable |
+| During S05 (narrated run) | Expected: the ops agent stays reachable, so the DR agent may or may not call it. A2A is an extra signal, not a gate |
+| During S05 with `-OpsAgentDown`: DR agent reports the A2A call refused | Expected: `inject.ps1 -OpsAgentDown` disabled the DR→ops incoming connection (the call fails in seconds with `access_denied`). `reset.ps1` re-enables it; check with `./scripts/set-a2a-connection.ps1 -Show` |
 
 ### Agent read commands fail
 
@@ -275,7 +276,8 @@ If ingestion is fine but nothing fires, open the alert rule → *Preview* the qu
 |---|---|
 | `Unsupported subcommands: keyvault` | The agent's az tool blocks Key Vault data-plane commands. Read certificate expiry from `az apim show … hostnameConfigurations` (the prompts already do this) |
 | `AuthorizationFailed … backendhealth/action` | The custom role `drlab-sre-network-diagnostics-<suffix>` is missing. Re-run `terraform apply` |
-| `vm run-command invoke` rejected as "read operations only" | The command is a write and needs approval (Review mode). The smoke test is a proposed step, not a read |
+| `AuthorizationFailed … virtualMachines/runCommand/action` on the smoke test | The agent UAMI lacks the `drlab-sre-smoke-test-<suffix>` role on `vm-drlab-onprem`. Run `terraform apply`, then `./scripts/enable-sre-remediation.ps1`. Without it the agent skips the smoke test (seen in early S01/S05 runs) |
+| `vm run-command invoke` waits for approval | It is a write. In Review-mode chat threads it waits for the portal **Approve** click; Autonomous incident/task threads run it directly |
 | Az CLI write stays `Pending` | Waiting for approval in sre.azure.com or Teams. Cannot be approved over REST (`scripts/sre-approvals.ps1` lists them) |
 
 ### Agent proposes a fix but execution fails with AuthorizationFailed

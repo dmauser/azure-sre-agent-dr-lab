@@ -208,7 +208,8 @@ terraform output sre_ops_agent_endpoint sre_dr_agent_endpoint
 
 A2A lets `app-incident-investigator` on the ops agent ask the DR agent's `dr-status` subagent "is there a regional
 event right now?" before treating a failure as an application bug, and lets `regional-failover` on the DR agent ask
-the ops agent for primary-side evidence (S05: no answer from the ops agent is itself a regional-loss signal).
+the ops agent for primary-side evidence. If that call is refused or times out (S05 `-OpsAgentDown`), the DR agent
+records it as an extra regional-loss signal and continues alone.
 
 **This is automated** (no portal clicks). `configure-sre-agent.ps1` (with `-Agent both`, the default) calls the same
 data-plane API the portal's *Agent to Agent* page uses:
@@ -236,6 +237,17 @@ Verify:
 1. `sre-ops-eus2` → *Agent Canvas* → *Test playground* → `dr-agent`: *"Is there a regional event affecting
    East US 2?"*, or in a normal chat: *"Ask dr-agent which region serves the Orders API."*
 2. Both sides list the exchange under *Agent to Agent* → *Conversations* (Incoming / Outgoing).
+
+Toggle a link without touching the rest of the configuration (S05 uses this to simulate a lost ops agent):
+
+```powershell
+./scripts/set-a2a-connection.ps1 -Show                              # state of both links
+./scripts/set-a2a-connection.ps1 -Link drToOps -State Disabled      # DR -> ops calls are refused
+./scripts/set-a2a-connection.ps1 -Link drToOps -State Enabled       # restore (S05 reset.ps1 does this)
+```
+
+The script flips `enabled` on the **receiver's** incoming connection (`PUT …/incoming-connections/{id}` with
+`If-Match`), so the caller's outgoing connection and the subagent tool stay in place.
 
 > Keep the incoming exposure to `dr-status`. Never expose `regional-failover` over A2A: a failover must be
 > approved by a human in the DR agent's own thread. Incoming A2A work always runs Autonomous and Azure read-only.
@@ -344,6 +356,11 @@ What is the p95 latency of the Orders API in the last hour?
 | API Management Service Contributor | DR APIM | ✓ | ✓ |
 | Contributor | DR Container App | ✓ | ✓ |
 | Contributor | primary Container App | ✓ | |
+| `drlab-sre-smoke-test-*` (custom: VM read + `runCommand/action`) | `vm-drlab-onprem` | ✓ | ✓ |
+
+The custom smoke-test role (Terraform `azurerm_role_definition.sre_smoke_test`) lets the agents run the runbook's
+pre-cutover check, `az vm run-command invoke … --scripts "/opt/lab/smoke.sh <ip>"`, from the on-prem VM. Without it
+the call fails with `AuthorizationFailed` and the agent cannot satisfy the "smoke-test before cutover" safety rule.
 
 No network write access (peerings, NSGs) is ever granted: the agents must not "fix" an injected fault by
 undoing it — they fail over around it, just as they would with a real regional outage. Neither agent gets Front Door
@@ -404,7 +421,8 @@ Two helper scripts drive these runs:
 
 The agent's **write tool** limits found in these runs:
 - It refuses `az rest` PUT and DELETE, and all `az keyvault` commands.
-- `az vm run-command` is not permitted for the DR identity.
+- `az vm run-command` failed in the first S01/S05 runs with `AuthorizationFailed`. That was a missing RBAC role, not a
+  tool limit: the smoke-test role above fixes it (re-run `enable-sre-remediation.ps1` on older deployments).
 - A chat thread's mode cannot be changed through the API (PATCH returns 405).
 
 Afterwards restore Review mode with `./scripts/configure-sre-agent.ps1 -Agent both -SkipA2A`.
@@ -425,7 +443,7 @@ Afterwards restore Review mode with `./scripts/configure-sre-agent.ps1 -Agent bo
 | S02 Service Health advisory | DR agent | *"There is a Service Health incident for East US 2. Are our APIs impacted yet? Prepare DR but do not fail over unless impact is confirmed."* |
 | S03 Major incident P1 | DR agent (trigger thread) | *"Correlate this P1 with probe data and Service Health; is a regional failover warranted?"* |
 | S04 DR config drift | DR agent | *"Run the DR readiness check and explain any drift between primary and DR."* |
-| S05 Full region failure | DR agent | *"East US 2 appears completely unavailable, including the ops agent. Orchestrate the failover end to end and report status."* |
+| S05 Full region failure | DR agent | *"East US 2 appears completely unavailable. Ask the ops agent for primary-side evidence (treat a refused or timed-out call as another regional signal), then orchestrate the failover end to end and report status."* |
 | Any | Ops agent | *"Orders API returns errors from on-prem. Is this an application problem or a regional event? Ask the DR agent."* |
 
 ## Troubleshooting

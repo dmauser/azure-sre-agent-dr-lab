@@ -200,7 +200,7 @@ function Get-FiredAlerts([string]$Prefix = 'dr-lab-', [ValidateSet('1h', '1d', '
 }
 
 # A stateful log alert raises ONE alert and stays monitorCondition=Fired until the condition has been clear for
-# three 5-minute evaluations (~15-20 min after the errors stop). While it is Fired, a re-inject raises NO new alert,
+# three 5-minute evaluations (~20-30 min after the errors stop). While it is Fired, a re-inject raises NO new alert,
 # so the SRE Agent gets no new incident. Closing the alert (alertState) does not re-arm it. Call this at inject.
 function Test-AlertRearmed([string]$Prefix) {
     $stuck = @(Get-FiredAlerts $Prefix '1d' | Where-Object { $_.Condition -eq 'Fired' })
@@ -209,7 +209,7 @@ function Test-AlertRearmed([string]$Prefix) {
         $age = [int]((Get-Date).ToUniversalTime() - ([datetime]$a.Fired).ToUniversalTime()).TotalMinutes
         Write-Warn2 "$($a.Name) is still Fired (raised $age min ago, state $($a.State)). Azure Monitor will NOT raise a new alert"
     }
-    Write-Warn2 '  for this inject until it auto-resolves (~15-20 min after the errors stopped). The fault and the errors are real, but the'
+    Write-Warn2 '  for this inject until it auto-resolves (~20-30 min after the errors stopped). The fault and the errors are real, but the'
     Write-Warn2 '  SRE Agent gets no new incident: wait for monitorCondition=Resolved (docs/TROUBLESHOOTING.md#alerts), or ask the agent directly.'
     return $false
 }

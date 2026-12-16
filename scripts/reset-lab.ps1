@@ -13,7 +13,7 @@
        - any running Chaos experiment cancelled
        - no FAULT_* env vars on the primary orders-api (S06/S07) and the on-prem load generator stopped (once)
   4. Closes every open app-lab-* and dr-lab-* alert (alertState -> Closed) so the next run starts clean.
-     The alert condition (Fired/Resolved) is system-owned and auto-resolves ~15-20 min after the fault is gone.
+     The alert condition (Fired/Resolved) is system-owned and auto-resolves ~20-30 min after the fault is gone.
 
 .EXAMPLE
   ./scripts/reset-lab.ps1

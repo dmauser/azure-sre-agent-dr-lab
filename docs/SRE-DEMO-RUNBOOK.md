@@ -249,8 +249,9 @@ Show (from the call loop and verify):
 - multiple alerts → one DR incident thread (merged).
 
 In `sre-dr-cus`, the agent sees ≥ 2 signals immediately (probe + Service Health + origin health), proposes the full
-regional failover (DNS swap, DR scale-up, optional APIM promotion to Premium for capacity), and notes the ops agent is
-unreachable over A2A — it proceeds alone. Approve; verify internal path now answers from Central US.
+regional failover (DR scale-up, smoke test from the on-prem VM, DNS swap). It may ask the ops agent over A2A for
+primary-side evidence; with `inject.ps1 -OpsAgentDown` that call is refused, and the agent records it as one more
+regional signal and proceeds alone. Approve; verify internal path now answers from Central US.
 
 ```powershell
 ./scenarios/s05-full-region-failure/verify.ps1

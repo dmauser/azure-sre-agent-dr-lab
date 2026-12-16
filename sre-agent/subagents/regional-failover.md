@@ -41,8 +41,9 @@ Every `az` command must include `--subscription {{subscription_id}}`.
    - NSG deny rules on the primary APIM subnet: `az network nsg rule list -g {{rg_primary}} --nsg-name {{apim_primary_nsg}} --query "[?access=='Deny'].{name:name,priority:priority,src:sourceAddressPrefixes}" -o table --subscription {{subscription_id}}`
    - Peering state: `az network vnet peering list -g {{rg_onprem}} --vnet-name {{onprem_vnet_name}} --query "[].{name:name,state:peeringState}" -o table --subscription {{subscription_id}}`
 6. Optional: ask the ops agent over A2A (`RemoteAgent`, read-only question): "Do you see application-level
-   errors, a recent revision or config change for orders-api in East US 2?" If it does not answer, record
-   "ops agent (East US 2) unreachable" as a signal.
+   errors, a recent revision or config change for orders-api in East US 2?" If the call is refused, errors or has
+   not answered within ~2 minutes, record "ops agent (East US 2) unreachable" as a signal and continue: never wait
+   on the ops agent.
 
 ## Step 2 — Decide
 
@@ -75,6 +76,9 @@ State the classification, the signals you used (with numbers and times), and the
    Required: `RESULT PASS`, and on the `orders` line `apim=Central US backend=centralus`.
    Always use this exact one-line form — never inline curl/token logic in `--scripts` (command validation rejects it).
    (The first request after scale-from-zero can take 10–30 s; retry once.)
+   If the run-command itself fails (for example `AuthorizationFailed` on `runCommand/action`), say so explicitly in
+   the thread, use substitute checks (DR gateway logs, `/health/` through `agw-cus`) and label the smoke test
+   **not run** in the report. Never report it as passed.
 3. **Swap private DNS** (the actual internal failover — update, never delete):
    `az network private-dns record-set a update -g {{rg_global}} -z {{dns_zone_name}} -n {{dns_record_name}} --set "aRecords[0].ipv4Address={{apim_dr_private_ip}}" --subscription {{subscription_id}}`
    Verify: `az network private-dns record-set a show -g {{rg_global}} -z {{dns_zone_name}} -n {{dns_record_name}} --query "{ip:aRecords[0].ipv4Address,ttl:ttl}" -o json --subscription {{subscription_id}}`

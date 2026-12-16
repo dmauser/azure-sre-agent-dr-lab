@@ -346,7 +346,7 @@ out-of-band.
 | [02](docs/scenarios/02-service-health-advisory.md) | Service Health event | Simulated Service Health incident, no impact | `dr-lab-service-health-eastus2` Sev1 | `sre-dr-cus` | **No**: prepare only |
 | [03](docs/scenarios/03-major-incident-p1.md) | Major incident P1 | ITSM (ServiceNow-style) webhook → HTTP trigger | `major-incident-p1` | `sre-dr-cus` | Only with evidence |
 | [04](docs/scenarios/04-dr-config-drift.md) | DR config drift | DR `APP_VERSION` stale | Daily `dr-readiness-daily` | `sre-dr-cus` | No: fix drift |
-| [05](docs/scenarios/05-full-region-failure.md) | Full regional failure | Peering cut, Front Door blocked, APIM down, Service Health incident, ops agent unavailable | All | `sre-dr-cus` **alone** | Yes |
+| [05](docs/scenarios/05-full-region-failure.md) | Full regional failure | Peering cut, Front Door blocked, APIM down, Service Health incident, optional ops-agent loss (`-OpsAgentDown`) | All | `sre-dr-cus` (A2A to ops optional) | Yes |
 
 **In-region (S06–S09)** — the region is up but misbehaving; the ops agent fixes it in place. Front Door, App Gateway
 and the deep health probe only test `/healthz`, so they stay healthy and no `dr-lab-*` alert fires.
@@ -416,7 +416,7 @@ A 45-minute script with talk tracks is in [docs/SRE-DEMO-RUNBOOK.md](docs/SRE-DE
 2. **S04** to show proactive readiness, then reset it.
 3. **S02** to show the agent *not* failing over on a single signal.
 4. **S01** for the main event: approve the runbook and watch the internal path move to Central US.
-5. **S05** for the finale: the ops agent is gone and the DR agent leads alone.
+5. **S05** for the finale: run `inject.ps1 -OpsAgentDown` and the DR agent leads alone.
 6. Ask for failback after recovery.
 7. Optional in-region act: **S06** (bad release) to show the ops agent rolling back in place while the DR agent stays
    quiet, and **S09** for a zone-resilience review.
