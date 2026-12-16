@@ -133,7 +133,7 @@ response plan `app-lab-inregion`.
 | 2–5 min | Slow requests visible in `ApiManagementGatewayLogs` |
 | **5–12 min** | `app-lab-orders-latency-eus2` fires |
 | + 3–6 min | Ops-agent investigation with the fix proposal |
-| After the fix | p95 back to baseline immediately; alert auto-resolves after a clean 10-min window |
+| After the fix | p95 back to baseline immediately; the alert condition resolves after a clean 10-min window plus three 5-min evaluations (≈ 20–30 min). The alert status stays *Acknowledged* until closed ([why](../TROUBLESHOOTING.md#alert-stays-acknowledged-after-the-fix)) |
 
 ### What to watch
 
@@ -276,6 +276,7 @@ Reset both scenarios afterwards (S01 first, then S07, or simply `./scripts/reset
 ```powershell
 ./scenarios/s07-latency-degradation/reset.ps1               # remove FAULT_LATENCY_MS, stop the load
 ./scenarios/s07-latency-degradation/reset.ps1 -KeepLoad
+./scenarios/s07-latency-degradation/reset.ps1 -KeepAlerts   # leave app-lab-orders-latency-* alerts open (reset closes them by default)
 ./scenarios/s07-latency-degradation/reset.ps1 -WhatIf
 ```
 

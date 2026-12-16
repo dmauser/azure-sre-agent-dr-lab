@@ -10,7 +10,7 @@
   Either way Terraform sees no drift afterwards.
 #>
 [CmdletBinding()]
-param([switch]$WhatIf)
+param([switch]$KeepAlerts, [switch]$WhatIf)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -56,5 +56,6 @@ if ($versions[0].Injected) {
     Write-Ok "Newest version $($versions[0].Version) is not an injected one (expires $($versions[0].Expires))"
 }
 
+if (-not $KeepAlerts) { Close-LabAlerts 'app-lab-client-' }  # alertState stays Acknowledged otherwise (see TROUBLESHOOTING)
 Set-ScenarioState 'S10' @{ resetAt = (Get-Date).ToUniversalTime().ToString('o') }
 Write-Info 'The client-app probe reads the newest version on every run; expect AuthStage=ok within ~2 minutes (.\verify.ps1).'

@@ -143,7 +143,15 @@ response plan `app-lab-inregion`.
 | 2–5 min | 429s visible in `ApiManagementGatewayLogs` |
 | **5–12 min** | `app-lab-orders-throttled-eus2` fires |
 | + 3–6 min | Ops-agent investigation with the policy-removal proposal |
-| After removal | 429s stop; alert auto-resolves after a clean 10-min window |
+| After removal | 429s stop at once; the alert **condition** resolves ≈ 20–30 min later (the 10-min window must clear, then three clean 5-min evaluations) |
+| Always | The **Alert status** column stays *Acknowledged* (set by the agent) until someone closes it; `reset.ps1` closes it |
+
+> **Fired vs Acknowledged.** An Azure Monitor alert has two independent fields. *Monitor condition* (Fired →
+> Resolved) belongs to the platform and auto-resolves. *Alert state* (New → Acknowledged → Closed) is a workflow
+> field: the SRE Agent sets it to Acknowledged when it takes the incident, and nothing closes it automatically.
+> The agent's incident view and the portal *Alert status* column show the alert state, so a fixed incident can
+> show *Acknowledged* with agent status *Completed*. See
+> [TROUBLESHOOTING](../TROUBLESHOOTING.md#alert-stays-acknowledged-after-the-fix).
 
 ### What to watch
 
@@ -252,11 +260,14 @@ Follow-up: if a limit is required, add it to Terraform keyed on subscription, no
 ```powershell
 ./scenarios/s08-apim-throttling/reset.ps1               # remove (or restore) the operation policy, stop the load
 ./scenarios/s08-apim-throttling/reset.ps1 -KeepLoad
+./scenarios/s08-apim-throttling/reset.ps1 -KeepAlerts   # leave app-lab-orders-throttled-* alerts open
 ./scenarios/s08-apim-throttling/reset.ps1 -WhatIf
 ```
 
 If an operation policy existed before the inject, reset puts it back; otherwise it deletes the policy and confirms it
-is gone (it fails loudly if it is still present). Safe after the agent already removed it.
+is gone (it fails loudly if it is still present). Safe after the agent already removed it. It then closes any open
+`app-lab-orders-throttled-*` alerts (New/Acknowledged → Closed), so the incident does not linger as *Acknowledged*.
+Run it even when the agent already fixed the fault.
 
 Manual equivalent:
 
@@ -311,6 +322,7 @@ Live rehearsal results:
 | Date (UTC) | Result | Notes |
 |---|---|---|
 | 2026-12-15 | Pass (with approval stall, recovered; script fixes applied) | **Inject** 05:23: `rate-limit-by-key` 5 calls / 60 s per caller IP on the `getOrder` operation policy of the East US 2 APIM. First 429 at 05:23:33 (`RateLimitExceeded`, `BackendTime` 0). **429 count:** 642 of 730 `getOrder` calls in 15 min; `listOrders` 100 % OK. **Alert** `app-lab-orders-throttled-eus2` (Sev3) fired 05:28:50; **thread** opened 05:29:50. Stalled at 05:31 waiting on approval for a read; nudged with `ask-agent.ps1 -Cancel` stating the read-only GET is approved. **Classification:** drift found — yes. The agent read the operation policy, found the out-of-band rate limit (activity-log writes 05:23:08–05:24:06 by the lab admin account), explained that a single client IP means near-total throttling, and ruled out a bad release. **Proposed:** DELETE of the operation policy with `If-Match: *` plus a rollback PUT; recommended adding any real rate limiting via Terraform. Not executed by the agent. **DR side quiet:** yes — probes green, no `dr-lab-*` alert. **Reset:** policy GET returns 404 after the script fix below. |
+| 2026-12-16 | ✅ Pass (approval gate on; human-approved fix) | **Inject** from the Scenario Controller at 03:58:57. 429s from about 03:59 (268 of 449 calls in the 04:00 bin). **Alert** fired 04:03:50; the agent took it at 04:04:46 and set the alert state to **Acknowledged**. **Proposed** at 04:06:36: DELETE of the `getOrder` operation policy with `If-Match: *`. A human approved at 04:06:45 and the agent ran it on behalf of that user at 04:08:55 (OBO, so the activity log shows the user, not the agent identity). **429s stopped** at 04:09; the agent verified 0 × 429 and reported *Completed*. **Monitor condition** Resolved at 04:34:49, 26 min after the fix (three clean 5-min evaluations after the 10-min window cleared). The **alert status stayed Acknowledged**, which is expected: auto-resolve never closes an alert. `reset.ps1` now closes it; it ran at 04:36:24 (Acknowledged → Closed) and also closed an older *New* alert. |
 
 ### Lessons from the rehearsal
 

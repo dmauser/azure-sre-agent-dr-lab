@@ -417,6 +417,7 @@ newest Key Vault versions with their `Injected` flag, the managed-identity probe
 
 ```powershell
 ./scenarios/s10-app-identity-failure/reset.ps1          # any mode
+./scenarios/s10-app-identity-failure/reset.ps1 -KeepAlerts   # leave app-lab-client-* alerts open (reset closes them by default)
 ./scenarios/s10-app-identity-failure/reset.ps1 -WhatIf
 ```
 

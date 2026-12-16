@@ -152,7 +152,7 @@ Workbook *DR Lab — Regional Failover*, section **6. In-region health** ([WORKB
 | `inregion-5xx` | `East US 2 getOrder` jumps to ≈ 40 %; `listOrders` and Central US stay at 0 |
 | `inregion-revisions` | A new East US 2 revision, *active (latest start)*, with `AppVersion 1.4.0` and `Faults errorRate=0.4` |
 | `inregion-summary` | The errors come from the `on-premises` caller (`lab-load`); p95 latency unchanged |
-| `inregion-alerts` | `app-lab-orders-5xx-eus2` *Fired* 5–12 min after inject, *Resolved* ≈ 10–15 min after the rollback |
+| `inregion-alerts` | `app-lab-orders-5xx-eus2` *Fired* 5–12 min after inject, *Resolved* ≈ 20–30 min after the rollback (alert status stays *Acknowledged* until `reset.ps1` closes it) |
 
 | T + | Event |
 |---|---|
@@ -162,7 +162,7 @@ Workbook *DR Lab — Regional Failover*, section **6. In-region health** ([WORKB
 | **5–12 min** | `app-lab-orders-5xx-eus2` fires (next 5-min evaluation that sees the errors) |
 | + < 1 min | Incident thread opens on `sre-ops-eus2` |
 | + 3–6 min | Investigation posted with the rollback proposal |
-| After rollback | 5xx stop immediately; the alert auto-resolves once the 10-min window is clean (≈ 10–15 min) |
+| After rollback | 5xx stop immediately; the alert condition resolves once the 10-min window is clean and three 5-min evaluations pass (≈ 20–30 min). The alert status stays *Acknowledged* until closed ([why](../TROUBLESHOOTING.md#alert-stays-acknowledged-after-the-fix)) |
 
 ---
 
@@ -305,6 +305,7 @@ inject again. Re-injecting within an hour of the previous alert lands in the **s
 ```powershell
 ./scenarios/s06-bad-release/reset.ps1               # restore APP_VERSION, remove FAULT_*, stop the load
 ./scenarios/s06-bad-release/reset.ps1 -KeepLoad     # same, but keep lab-load running (e.g. for S07 next)
+./scenarios/s06-bad-release/reset.ps1 -KeepAlerts   # leave app-lab-orders-5xx-* alerts open (reset closes them by default)
 ./scenarios/s06-bad-release/reset.ps1 -WhatIf
 ```
 

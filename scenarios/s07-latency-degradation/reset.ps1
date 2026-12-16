@@ -4,7 +4,7 @@
   S07 reset - removes FAULT_LATENCY_MS from the primary orders-api and stops the load.
 #>
 [CmdletBinding()]
-param([switch]$KeepLoad, [switch]$WhatIf)
+param([switch]$KeepLoad, [switch]$KeepAlerts, [switch]$WhatIf)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -15,4 +15,5 @@ Write-ScenarioBanner -Id 'S07' -Title 'Latency degradation (East US 2)' -Action 
 if ($WhatIf) { Write-Info 'WhatIf: remove FAULT_LATENCY_MS'; return }
 Reset-AcaFaults -Outputs $o -App $app
 if (-not $KeepLoad) { Stop-VmLoad $o }
+if (-not $KeepAlerts) { Close-LabAlerts 'app-lab-orders-latency' }  # alertState stays Acknowledged otherwise (see TROUBLESHOOTING)
 Set-ScenarioState 'S07' @{ resetAt = (Get-Date).ToUniversalTime().ToString('o') }

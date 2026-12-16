@@ -5,7 +5,7 @@
   Safe to run if the SRE Agent already rolled back.
 #>
 [CmdletBinding()]
-param([switch]$KeepLoad, [switch]$WhatIf)
+param([switch]$KeepLoad, [switch]$KeepAlerts, [switch]$WhatIf)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -19,4 +19,5 @@ $target = if ($st['previousVersion']) { $st['previousVersion'] } else { Get-AcaE
 if ($WhatIf) { Write-Info "WhatIf: restore APP_VERSION=$target, remove FAULT_ERROR_RATE"; return }
 Reset-AcaFaults -Outputs $o -App $app -AppVersion $target
 if (-not $KeepLoad) { Stop-VmLoad $o }
+if (-not $KeepAlerts) { Close-LabAlerts 'app-lab-orders-5xx' }  # alertState stays Acknowledged otherwise (see TROUBLESHOOTING)
 Set-ScenarioState 'S06' @{ previousVersion = $st['previousVersion']; resetAt = (Get-Date).ToUniversalTime().ToString('o') }

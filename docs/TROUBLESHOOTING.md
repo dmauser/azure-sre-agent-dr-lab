@@ -162,6 +162,29 @@ The `app-lab-*` rules (S06–S08) need traffic: the probe alone (~1 call/min) ne
 load generator is running — `Show-InRegionStatus` in the scenario output, or on the VM `systemctl status lab-load` —
 and re-run the inject without `-NoLoad` if it is not.
 
+### Alert stays Acknowledged after the fix
+
+The SRE Agent incident list (and the portal *Alert status* column) shows *Acknowledged* with agent status
+*Completed*, although the fault is gone. This is expected: an alert has two independent fields.
+
+| Field | Values | Who changes it |
+|---|---|---|
+| Monitor condition | Fired → Resolved | The platform (`autoMitigate = true`). For a stateful log search alert at a 5-min frequency, it resolves after **three consecutive clean evaluations**, which start only once the 10-min window no longer contains bad rows. Expect ≈ 20–30 min after the fix |
+| Alert state | New → Acknowledged → Closed | People and tools. The SRE Agent sets *Acknowledged* when it takes the incident. Nothing sets *Closed* automatically, including auto-resolve |
+
+Fix: run the scenario's `reset.ps1` (S06, S07, S08 and S10 close their own `app-lab-*` alerts; `-KeepAlerts` skips
+this), or close it by hand:
+
+```powershell
+# Portal: Monitor > Alerts > select the alert > Change state > Closed
+$sub = $o.subscription_id
+$id  = az graph query -q "alertsmanagementresources | where type =~ 'microsoft.alertsmanagement/alerts' and name == 'app-lab-orders-throttled-eus2' and properties.essentials.alertState != 'Closed' | project name=tostring(split(id,'/')[-1])" --subscriptions $sub --query "data[0].name" -o tsv
+az rest --method post --url "https://management.azure.com/subscriptions/$sub/providers/Microsoft.AlertsManagement/alerts/$id/changestate?api-version=2019-05-05-preview&newState=Closed"
+```
+
+Closing does not change the monitor condition. A stateful alert does not fire again until its condition has
+resolved, so wait for *Resolved* before re-running the same scenario.
+
 ### Diagnostic log tables are empty
 
 Diagnostic settings (APIM, App Gateway, Front Door → LAW) take 5–15 min to deliver the first rows. APIM and App
@@ -281,7 +304,7 @@ enabled. Use `./scenarios/s01-apim-region-outage/inject.ps1 -UseScript` (same NS
 
 - NSG rule propagation: 30–60 s.
 - Peering re-enable (S05): 1–2 min.
-- Probe/alerts lag 2–5 min; alerts auto-resolve after the condition clears.
+- Probe/alerts lag 2–5 min; alerts auto-resolve after the condition clears (≈ 20–30 min for the 5-min `app-lab-*` rules). The *Alert status* stays *Acknowledged*; see [Alert stays Acknowledged after the fix](#alert-stays-acknowledged-after-the-fix).
 - In-region scenarios (S06–S08): the Container App restarts on a new revision (≈ 1 min); `app-lab-*` alerts
   auto-mitigate one or two 5-minute evaluations after the 10-minute window no longer contains faulty requests.
 

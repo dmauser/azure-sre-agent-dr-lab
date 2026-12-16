@@ -155,8 +155,25 @@ function Get-FiredAlerts([string]$Prefix = 'dr-lab-', [ValidateSet('1h', '1d', '
     if (-not $r -or -not $r['value']) { return @() }
     return @($r['value'] | Where-Object { $_['name'] -like "$Prefix*" -or ([string]$_['properties']['essentials']['alertRule']) -match "/$([regex]::Escape($Prefix))" } | ForEach-Object {
             $e = $_['properties']['essentials']
-            [pscustomobject]@{ Name = $_['name']; Severity = $e['severity']; Condition = $e['monitorCondition']; State = $e['alertState']; Fired = $e['startDateTime'] }
+            [pscustomobject]@{ Id = ([string]$_['id']).Split('/')[-1]; Name = $_['name']; Severity = $e['severity']; Condition = $e['monitorCondition']; State = $e['alertState']; Fired = $e['startDateTime'] }
         })
+}
+
+# Closes this scenario's open alerts (alertState New/Acknowledged -> Closed) after a reset.
+# Azure Monitor keeps two fields: monitorCondition (Fired/Resolved) is system-owned and
+# auto-resolves (stateful log alert, 5-min frequency: three clean evaluations, ~20-30 min
+# after the fix), while alertState is a workflow field. The SRE Agent sets it to
+# Acknowledged when it picks up the incident and nothing ever closes it automatically.
+function Close-LabAlerts([string]$Prefix, [ValidateSet('1h', '1d', '7d', '30d')][string]$TimeRange = '1d') {
+    $open = @(Get-FiredAlerts $Prefix $TimeRange | Where-Object { $_.State -ne 'Closed' })
+    if (-not $open.Count) { Write-Ok "No open $Prefix* alerts to close"; return }
+    $sub = Get-LabSubscriptionId
+    foreach ($a in $open) {
+        $r = Invoke-AzRest -Method post -Url "/subscriptions/$sub/providers/Microsoft.AlertsManagement/alerts/$($a.Id)/changestate?api-version=2019-05-05-preview" `
+            -UrlParameters @('newState=Closed') -AllowFail
+        if ($r) { Write-Ok "Closed alert $($a.Name) (was $($a.State); condition $($a.Condition))" }
+        else { Write-Warn2 "Could not close alert $($a.Name) - close it in the portal (Monitor > Alerts > Change state)" }
+    }
 }
 
 function Get-AcaEnvValue([string]$ResourceGroup, [string]$App, [string]$Name) {

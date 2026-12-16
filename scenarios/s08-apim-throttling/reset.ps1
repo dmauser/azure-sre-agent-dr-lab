@@ -4,7 +4,7 @@
   S08 reset - deletes the getOrder operation policy (or restores one that existed before inject) and stops the load.
 #>
 [CmdletBinding()]
-param([switch]$KeepLoad, [switch]$WhatIf)
+param([switch]$KeepLoad, [switch]$KeepAlerts, [switch]$WhatIf)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -25,4 +25,5 @@ if ($prior) {
     Write-Ok 'getOrder operation policy deleted'
 } else { Write-Ok 'No getOrder operation policy (already clean)' }
 if (-not $KeepLoad) { Stop-VmLoad $o }
+if (-not $KeepAlerts) { Close-LabAlerts 'app-lab-orders-throttled' }  # alertState stays Acknowledged otherwise (see TROUBLESHOOTING)
 Set-ScenarioState 'S08' @{ resetAt = (Get-Date).ToUniversalTime().ToString('o') }
