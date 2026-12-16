@@ -91,10 +91,10 @@ if (-not $o['frontdoor_profile_name']) { Write-RunbookLog 'afd' 'Internet ingres
 else {
     $primaryOrigin = @(Get-AfdOrigins $o | Where-Object { $_.name -eq 'agw-eus2' }) | Select-Object -First 1
     if (-not $primaryOrigin) { Write-RunbookLog 'afd' 'origin agw-eus2 not found' 'warn' }
-    elseif ($primaryOrigin.enabledState -eq 'Enabled') { Write-RunbookLog 'afd' 'agw-eus2 origin Enabled' 'ok' }
+    elseif ($primaryOrigin.enabledState -eq 'Enabled') { Write-RunbookLog 'afd' 'agw-eus2 origin Enabled - internet returns automatically on health probes' 'ok' }
     elseif ($PSCmdlet.ShouldProcess('agw-eus2', 'Re-enable primary Front Door origin')) {
         Set-AfdOriginState $o 'agw-eus2' 'Enabled'
-        Write-RunbookLog 'afd' 'agw-eus2 origin re-enabled' 'ok'
+        Write-RunbookLog 'afd' 'agw-eus2 origin re-enabled (removed a manual -ForceFrontDoor pin; applies in 3-20 min)' 'ok'
     } else { Write-RunbookLog 'afd' 'WhatIf: az afd origin update ... --origin-name agw-eus2 --enabled-state Enabled' }
 }
 

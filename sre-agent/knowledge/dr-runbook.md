@@ -9,7 +9,7 @@ description: Human DR runbook for the Contoso Orders API (lab) - targets, decisi
 
 | Item | Target (lab) | Notes |
 |---|---|---|
-| **RTO, internet path** | ≤ 2 min | Automatic: Front Door origin priority failover on the deep health probe (`/health/deep`); failback dampened by a 10-min restore delay |
+| **RTO, internet path** | ≤ 2 min | Automatic: Front Door origin priority failover on the deep health probe (`/health/deep`); failback is automatic too (≈1 min after the primary origin is healthy) |
 | **RTO, internal path** | ≤ 15 min | From detection to the DNS swap verified; hands-on ≈ 3 min (warm DR + smoke test + 30 s TTL) |
 | **RPO** | 0 (stateless) | The lab API serves static sample data; with a real database, RPO = the database replication lag (e.g. geo-replica / failover group) |
 | Detection | ≤ 5 min | Probe every 30 s, 5-minute alert window |
@@ -33,8 +33,8 @@ Front Door → Application Gateway for internet clients.
 | East US 2 healthy 15 min after an event | Service Health resolved | **Fail back** internal path (planned) | Incident commander |
 
 Never fail over on a single signal (and never on missing telemetry alone — `dr-lab-probe-telemetry-missing` means
-"fix the probe"). Never delete DNS records. The only manual internet-path change is the runbook's Front Door origin
-toggle (`agw-eus2` disabled on failover, enabled on failback) that keeps both paths in the same region.
+"fix the probe"). Never delete DNS records. There is no manual internet-path change: Front Door fails over and back on its
+own, and origin toggles are forbidden (3–20 min propagation; they delay recovery).
 
 ## Roles
 
@@ -50,7 +50,7 @@ toggle (`agw-eus2` disabled on failover, enabled on failback) that keeps both pa
 3. Smoke test the DR gateway from the on-prem VM: run-command `--scripts "/opt/lab/smoke.sh <DR APIM IP>"` (pins the hostname to the IP, calls `/health/`, `/health/deep` and `/orders-api/orders` with the VM's token) → `RESULT PASS` → 200, `x-apim-region: Central US`.
 4. Swap DNS: `az network private-dns record-set a update -g rg-drlab-global -z contoso.internal -n api --set "aRecords[0].ipv4Address=<DR APIM IP>"`.
 5. Verify 3 minutes of internal probe success served from Central US.
-6. Pin internet traffic to Central US (no split-brain when East US 2 recovers): `az afd origin update -g rg-drlab-global --profile-name <afd profile> --origin-group-name og-apim --origin-name agw-eus2 --enabled-state Disabled`.
+6. Confirm the internet probe is served by Central US (automatic — no Front Door change).
 7. (Optional, explicit decision) Promote DR APIM to Premium for capacity/SLA (30–60+ min).
 8. Communicate "mitigated"; keep monitoring East US 2.
 
@@ -59,7 +59,7 @@ Scripted equivalent for humans: `./scripts/failover.ps1` / `./scripts/failback.p
 ## Failback steps
 
 1. East US 2 healthy ≥15 min: primary gateway smoke test 200 on `/health/` and `/health/deep`, internal probe of `api-eus2` healthy, App Gateway `agw-eus2` backend healthy, Service Health resolved.
-2. Swap DNS back to the primary APIM IP; re-enable Front Door origin `agw-eus2` (`--enabled-state Enabled`); verify 5 minutes on both paths.
+2. Swap DNS back to the primary APIM IP; verify 5 minutes on both paths (internet returns to East US 2 by itself).
 3. Scale DR back to 0 replicas; downgrade DR APIM if it was promoted.
 4. Post-incident review within 5 business days.
 

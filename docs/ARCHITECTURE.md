@@ -180,12 +180,12 @@ sequenceDiagram
     F->>G2: GET /health/deep
   end
   U->>F: HTTPS GET /orders-api/orders (Bearer JWT)
-  alt agw-eus2 healthy and enabled
+  alt agw-eus2 healthy
     F->>G1: HTTP :80 (source = AzureFrontDoor.Backend, X-Azure-FDID = profile id)
     G1->>A1: HTTPS, host api.contoso.internal
     A1->>A1: check X-Azure-FDID, validate-jwt
     A1-->>U: 200, x-apim-region: East US 2
-  else agw-eus2 unhealthy (deep probe failures) or disabled by the failover runbook
+  else agw-eus2 unhealthy (deep probe failures)
     F->>G2: HTTP :80
     G2->>A2: HTTPS, host api.contoso.internal
     A2-->>U: 200, x-apim-region: Central US
@@ -193,9 +193,9 @@ sequenceDiagram
 ```
 
 Front Door's health-probe sample size is 4 with 2 successes required, so a dead primary gateway **or backend** is
-detected in roughly 30–60 seconds. Failback is deliberately dampened: a recovered origin receives traffic again only
-after the **10-minute restore delay** of the origin group, and not at all while the failover runbook has disabled
-`agw-eus2` (see below).
+detected in roughly 30–60 seconds. Failback is automatic too: once `agw-eus2` probes healthy again, Front Door sends
+traffic back to priority 1. The origin group has a 10-minute restore delay configured, but in the 2026-12-16 rehearsal
+internet traffic returned to East US 2 about one minute after the primary healed.
 
 ## Failover and failback
 
@@ -203,15 +203,33 @@ after the **10-minute restore delay** of the origin group, and not at all while 
 
 | Path | Mechanism | Who acts | Typical time |
 |---|---|---|---|
-| Internet | Front Door priority routing on origin health (deep probe) | Platform (automatic); DR agent verifies | 30–90 s |
+| Internet | Front Door priority routing on origin health (deep probe), both failover and failback | Platform (automatic); DR agent verifies (read-only) | ≈ 1 min each way |
 | Internal | Private DNS A record `api` → DR APIM IP | DR agent proposes, human approves each step (or `./scripts/failover.ps1`) | ≈ 3 min hands-on + TTL 30 s |
-| Split-brain guard | Front Door origin `agw-eus2` → `Disabled` after the internal swap; re-enabled during failback | Same runbook / script | seconds |
+| Manual internet pin (opt-in) | Front Door origin `agw-eus2` → `Disabled` (`failover.ps1 -ForceFrontDoor`); `failback.ps1` re-enables it if found `Disabled` | Human, only for region-pinned writable data | 3–20 min to take effect, each way |
 | Optional | DR APIM Developer → Premium | Human decision (`-PromoteApim`) | 30–60+ min |
 
-**Why the origin toggle?** Without it, East US 2 recovering would pull internet traffic back after the 10-minute
-restore delay while internal clients stay on Central US until a human fails back — two regions serving at once
-(split-brain). Disabling `agw-eus2` on failover pins both paths to Central US; failback swaps DNS back and re-enables
-the origin, so both paths return together. Terraform ignores `enabled` on the origins (`ignore_changes = [enabled]`), so an apply does not undo the toggle.
+**Why no origin toggle?** The runbook used to disable `agw-eus2` after the internal swap to keep both paths on Central
+US. The 2026-12-16 rehearsal (S01, `ApiProbe_CL` internet probe) showed it does more harm than good:
+
+| Time (UTC) | Event | Internet served by |
+|---|---|---|
+| 19:02 | Fault injected (NSG deny on primary APIM) | Central US from 19:03 (automatic, ≈ 1 min) |
+| 19:08 | Agent disables `agw-eus2` | Central US (change redundant) |
+| ≈ 19:13 | Fault cleared | East US 2 from 19:14 (automatic, ≈ 1 min) |
+| 19:20 | The 19:08 disable reaches the edge (≈ 12 min) | Central US again, although East US 2 is healthy (flap) |
+| 19:30 | Agent re-enables `agw-eus2` | East US 2 only from 19:42 (≈ 12 min) |
+
+Health-probe routing reacts in about a minute (15 s interval × sample size). Enabling or disabling an origin is a
+configuration change, and a single change [can take up to 15 minutes](https://learn.microsoft.com/azure/frontdoor/front-door-faq#configuration)
+to reach every edge location ([reliability guidance](https://learn.microsoft.com/azure/reliability/reliability-front-door));
+back-to-back changes take longer. The pin caused a flap and kept internet traffic on DR about 28 minutes after the
+primary healed, so the runbook no longer touches Front Door and the DR agent has read-only access to it.
+
+The accepted trade-off: after recovery, the internet path can return to East US 2 before on-prem DNS is failed back, so
+two regions serve at once for a while. That is harmless here because the sample API is stateless (RPO 0, static data).
+With region-pinned writable data, pin deliberately with `failover.ps1 -ForceFrontDoor` (or a probe-driven pin, such as a
+flag that makes the primary's `/health/deep` return 503) and plan for the propagation delay. Terraform ignores `enabled`
+on the origins (`ignore_changes = [enabled]`), so an apply does not undo a manual pin.
 
 ```mermaid
 flowchart TD
@@ -229,10 +247,10 @@ flowchart TD
   F2 -- fail --> X[Stop · report · do not swap DNS]
   F2 -- 200 Central US --> F3[3 · Update A record api → DR IP<br/>approval]
   F3 --> F4[4 · Verify ApiProbe_CL:<br/>ResolvedIp = DR, ApimRegion = Central US]
-  F4 --> F5[5 · Disable AFD origin agw-eus2<br/>approval · no split-brain]
+  F4 --> F5[5 · Verify internet path:<br/>Front Door on agw-cus automatically · read-only]
   F5 --> R[Report + comms template]
   R --> FB{Primary healthy 15 min<br/>and failback requested?}
-  FB -- yes --> G1[DNS back to primary IP ·<br/>re-enable agw-eus2 · verify 5 min]
+  FB -- yes --> G1[DNS back to primary IP ·<br/>verify 5 min]
   G1 --> G2[DR min replicas → 0 · demote APIM if promoted]
 ```
 
@@ -259,14 +277,14 @@ sequenceDiagram
   DR->>Z: az network private-dns record-set a update … aRecords[0].ipv4Address=DR-IP
   Note over VM,Z: clients re-resolve within TTL (30 s)
   DR->>LAW: verify ResolvedIp = DR-IP, Status = 200
-  H-->>DR: approve step 4
-  DR->>F: az afd origin update --origin-name agw-eus2 --enabled-state Disabled
+  DR->>F: read origin health (no change: priority routing already serves agw-cus)
   DR->>H: report (timeline, actions, failback criteria)
 ```
 
-Failback is the same sequence in reverse (DNS first, then re-enable `agw-eus2`, then DR back to 0 replicas) and is only
-proposed after the primary has been healthy for 15 minutes. `scripts\failover.ps1` and `scripts\failback.ps1` implement
-the identical steps for humans (break-glass), with `-WhatIf` support.
+Failback is the same sequence in reverse (DNS first, then DR back to 0 replicas) and is only proposed after the primary
+has been healthy for 15 minutes; Front Door has already returned internet traffic by itself. `scripts\failover.ps1` and
+`scripts\failback.ps1` implement the identical steps for humans (break-glass), with `-WhatIf` support; `failback.ps1`
+also re-enables `agw-eus2` if it finds it `Disabled`.
 
 ## Azure SRE Agent placement and A2A
 
@@ -538,7 +556,7 @@ enforces that no `FAULT_*` variable is left on the primary app and that `lab-loa
 | **App Gateway in front of internal APIM** | Internal APIM has no public endpoint, and **Front Door Private Link origins do not support VNet-injected APIM**; App Gateway is the supported public → private bridge | APIM external mode (public gateway), APIM Premium v2 with Private Link (different networking model) |
 | HTTP between Front Door and App Gateway | Keeps the lab free of public certificates; origin locked to our profile by NSG service tag + `X-Azure-FDID` policy check | HTTPS with a public certificate + WAF_v2 (production, see [SECURITY.md](SECURITY.md)) |
 | Deep health probe `/health/deep` | Origin health reflects gateway **and** backend, so a dead regional backend also moves internet traffic | Gateway-only `/status-0123456789abcdef` (misses backend loss) |
-| 10-min restore delay + runbook origin toggle | Prevents flapping and internet/internal split-brain on recovery | Immediate automatic failback |
+| Front Door health-probe failover **and** failback; no runbook origin toggle | Reacts in ≈ 1 min both ways; origin enable/disable is a config change that took ≈ 12 min to propagate and caused a flap | Runbook pins internet to DR (`failover.ps1 -ForceFrontDoor`) for region-pinned writable data |
 | Pilot-light DR backend | Near-zero idle cost; warm-up is step 1 of the runbook | Warm standby (min 1) |
 | DR agent in the DR region | Orchestration survives the event it handles | One agent in the primary region |
 | Terraform `ignore_changes` on the DNS record values, APIM `sku_name`, Container App min replicas / env, on-prem peering access and Front Door origin `enabled` | An out-of-band failover is not reverted by the next apply | Make Terraform the failover tool (slow, needs the state backend to survive) |

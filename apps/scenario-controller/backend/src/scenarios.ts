@@ -219,8 +219,9 @@ function verifyFailoverState(say: Logger, snap: Snapshot | undefined): boolean {
   const r = [
     check(say, snap.dns.target === 'dr', `DNS ${config.apiHostname} → ${snap.dns.ip} (DR)`, `DNS still → ${snap.dns.ip}`),
     check(say, (snap.apps.dr?.minReplicas ?? 0) >= 1, 'DR orders-api warm (minReplicas ≥ 1)', 'DR orders-api still warm standby (minReplicas 0)'),
-    check(say, primary?.enabledState === 'Disabled', `${config.afdPrimaryOrigin} disabled`, `${config.afdPrimaryOrigin} still ${primary?.enabledState}`),
   ];
+  // Front Door is left to its health probes (no origin toggle); verifyServing checks the internet path itself.
+  say('info', `Front Door origin ${config.afdPrimaryOrigin} ${primary?.enabledState ?? 'n/a'} - internet failover is automatic`);
   return r.every(Boolean) && verifyServing(say, snap, 'dr');
 }
 
@@ -579,7 +580,7 @@ export const scenarios: ScenarioDef[] = [
     title: 'S01 · East US 2 APIM outage',
     summary: 'Chaos Studio blocks clients from the primary APIM. Internal and internet traffic fail.',
     story: 'The flagship drill: the SRE Agent detects the outage, asks for approval and fails over to Central US.',
-    expected: 'DR agent warms DR, smoke-tests, swaps DNS, pins Front Door to DR. RTO under 15 min.',
+    expected: 'DR agent warms DR, smoke-tests and swaps DNS; Front Door moves internet traffic by itself. RTO under 15 min.',
     severity: 'major',
     inject: (say) => s01Inject(say),
     verify: async (say, snap) => verifyFailoverState(say, snap()),
@@ -829,8 +830,7 @@ const manual: Record<'failover' | 'failback', Step> = {
       await setDns(config.drIp);
       say('ok', `${config.apiHostname} → ${config.drIp}`);
     }
-    await setOriginState(config.afdPrimaryOrigin, 'Disabled');
-    say('ok', `Front Door origin ${config.afdPrimaryOrigin} disabled`);
+    say('info', 'Front Door fails over on its own health probes - no origin change (an origin toggle takes 3-20 min to apply).');
     say('info', 'APIM DR stays on its current SKU - promote it with scripts/failover.ps1 -PromoteApim if needed.');
     return true;
   },
@@ -843,8 +843,11 @@ const manual: Record<'failover' | 'failback', Step> = {
     }
     await setDns(config.primaryIp);
     say('ok', `${config.apiHostname} → ${config.primaryIp}`);
-    await setOriginState(config.afdPrimaryOrigin, 'Enabled');
-    say('ok', `Front Door origin ${config.afdPrimaryOrigin} enabled`);
+    const pinned = (await readOrigins()).find((o) => o.name === config.afdPrimaryOrigin && o.enabledState === 'Disabled');
+    if (pinned) {
+      await setOriginState(config.afdPrimaryOrigin, 'Enabled');
+      say('ok', `Front Door origin ${config.afdPrimaryOrigin} re-enabled (removed a manual pin; takes 3-20 min to apply)`);
+    }
     await updateAppTemplate(config.rgDr, (t) => {
       t.scale = { ...(t.scale ?? {}), minReplicas: 0 };
     });

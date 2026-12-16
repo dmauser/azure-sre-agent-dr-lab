@@ -42,10 +42,9 @@ param(
     [string[]]$AllowPattern = @(
         '^az containerapp (update|revision restart)\b.*-n orders-api\b',
         '^az network private-dns record-set a (update|show)\b.*-n api\b',
-        '^az afd origin update\b.*--origin-group-name og-apim\b',
         '^az vm run-command invoke\b.*-n vm-drlab-onprem\b'
     ),
-    [string[]]$DenyPattern = @('\bpeering\b', '\bnsg\b', '\brole assignment\b', '\bdelete\b', '\bkeyvault\b', '\bapim? (update|delete)\b', '\bsku\b')
+    [string[]]$DenyPattern = @('\bpeering\b', '\bnsg\b', '\brole assignment\b', '\bdelete\b', '\bkeyvault\b', '\bapim? (update|delete)\b', '\bsku\b', '\bafd\b')
 )
 
 Set-StrictMode -Version Latest

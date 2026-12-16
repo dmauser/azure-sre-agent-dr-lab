@@ -15,8 +15,9 @@
     4. Internal path: update the private DNS A record 'api' to the DR APIM private IP (update, never delete).
     5. Verify from the on-prem VM: name resolves to the DR IP and calls return 200 from Central US.
     6. Internet path: report Front Door origin state/health (Front Door fails over by itself and
-       returns to the primary 10 min after it is healthy again); -ForceFrontDoor disables the primary
-       origin so internet traffic stays on DR until failback.ps1 re-enables it.
+       returns to the primary ~1 min after it is healthy again). -ForceFrontDoor (opt-in, for region-pinned
+       writable data) disables the primary origin until failback.ps1 re-enables it; expect 3-20 min to take
+       effect each way, because origin state is a Front Door configuration change.
 
   Every step is logged with a UTC timestamp; a summary is written to .lab-state.json (lastFailover).
   Use -WhatIf to print the plan without changing anything (read-only checks still run).
@@ -159,7 +160,7 @@ else {
             Write-RunbookLog 'afd' 'agw-eus2 origin Disabled (forced)' 'ok'
             $summary.frontDoorForced = $true
         } else { Write-RunbookLog 'afd' 'WhatIf: az afd origin update ... --origin-name agw-eus2 --enabled-state Disabled' }
-    } else { Write-RunbookLog 'afd' 'Front Door fails over automatically on health probes (/health/deep); no action taken. It returns internet traffic to agw-eus2 10 min after the primary is healthy again, while private DNS stays on DR until failback.ps1 - use -ForceFrontDoor to pin internet traffic to DR until failback.' }
+    } else { Write-RunbookLog 'afd' 'Front Door fails over and back automatically on health probes (/health/deep, ~1 min each way); no action taken. Internet may return to agw-eus2 before private DNS is failed back - harmless for this stateless API. -ForceFrontDoor pins it to DR (slow: 3-20 min config propagation).' }
     try {
         $tok = Get-ClientCredentialsToken -TenantId $(if ($o['tenant_id']) { $o['tenant_id'] } else { (Get-LabState)['tenantId'] }) -ClientId $o['client_app_id'] -Audience $o['api_audience']
         $c = Invoke-LocalApiCall -Url "https://$($o['frontdoor_endpoint_hostname'])/orders-api/orders" -Token $tok

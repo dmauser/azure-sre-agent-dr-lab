@@ -167,12 +167,13 @@ Walk through the thread:
 2. Second signal: Front Door origin `agw-eus2` unhealthy; primary APIM gateway health failing.
 3. DR readiness: DR APIM healthy, DR app same version, cert valid.
 4. **Proposed plan**: scale DR Container App min replicas to 1, smoke-test the DR gateway, set `api` A record to the
-   DR APIM IP, verify, then disable Front Door origin `agw-eus2` so both paths stay on Central US.
+   DR APIM IP, verify. Front Door is not touched: it already serves Central US.
 5. Approve.
 
-> Talk track on the origin toggle: "Front Door would bring internet traffic back by itself ten minutes after East US 2
-> looks healthy — while our on-prem clients are still on Central US. Two regions serving at once is split-brain. So the
-> runbook pins Front Door to DR, and failback moves both paths back together."
+> Talk track on Front Door: "The runbook doesn't touch Front Door. Its health probes moved internet traffic in about a
+> minute, and they'll bring it back the same way. Disabling an origin is a config change that took twelve minutes to
+> reach the edge in our rehearsal and caused a flap. The cost: internet can return to East US 2 before we fail back
+> DNS. That's fine for a stateless API; with region-pinned data you'd pin deliberately."
 
 If remediation roles are not granted, run the plan yourself — same commands:
 
@@ -187,7 +188,7 @@ On the controller, walk the **Runbook progress** panel step by step:
 1. **DR warm-up**
 2. **Smoke test** (the VM run command)
 3. **DNS swap** (the DNS node pulses)
-4. **Pin internet to DR**
+4. **Internet (Front Door)** (turns green on its own once the internet probe is served by Central US)
 5. **Verify**
 
 Each step shows its time and actor; the phase becomes **Mitigated** and the RTO stops, typically well under the
@@ -204,12 +205,13 @@ The activity log adds 2–10 minutes of lag. A step can turn green from live sta
 ```
 
 > Talk track on failback: "Failback is a separate decision: primary must be healthy for 15 minutes first. Flapping
-> DNS is worse than staying on DR. Failback swaps DNS back and re-enables the East US 2 origin in Front Door."
+> DNS is worse than staying on DR. Failback swaps DNS back; Front Door has already moved internet traffic back on its
+> own."
 
 On the controller, the **Failback** list starts with a 15-minute **Primary healthy** countdown, then walks through:
 
 1. DNS back to primary.
-2. Re-enable the primary origin.
+2. Front Door back to primary (automatic).
 3. DR back to warm standby.
 4. Verify primary.
 
@@ -378,7 +380,7 @@ targeted `terraform apply`). `BadRotation` and `Expiring` are also on the Scenar
 | No incident thread | Response plan missing → `./scripts/configure-sre-agent.ps1 -Agent dr`; meanwhile use chat |
 | Agent can't execute the plan | Expected without remediation roles — run `./scripts/failover.ps1` and say "this is the step the agent would run" |
 | Front Door doesn't move | Origin probe (`/health/deep`) interval is 15 s, sample size 4 (2 successes required) — wait 2 min; check `agw-eus2` health in the portal |
-| Front Door doesn't move **back** after reset | Expected: 10-min restore delay, and `agw-eus2` stays disabled until failback — run `./scripts/failback.ps1` |
+| Front Door doesn't move **back** after reset | Usually ≈ 1 min once `agw-eus2` probes healthy. If `failover.ps1 -ForceFrontDoor` was used, `agw-eus2` stays disabled — run `./scripts/failback.ps1` and allow 3–20 min |
 | Internal path still on East US 2 after failover | DNS TTL 30 s + client cache — wait 30–60 s, re-run call |
 | Chaos experiment fails to start | `./scenarios/s01-apim-region-outage/inject.ps1 -UseScript` |
 | Scenario Controller unavailable or stale | Switch to the workbook and `./scripts/watch-lab.ps1`; check `<controller_url>/healthz` later ([TROUBLESHOOTING.md](TROUBLESHOOTING.md#scenario-controller)) |

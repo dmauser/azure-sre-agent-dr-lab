@@ -97,7 +97,7 @@ flowchart LR
 | VM managed identity | User-assigned | `Orders.Read`; *Monitoring Metrics Publisher* on the DCR; *Key Vault Secrets User* on the secret `orders-client-secret` only | Probes + ingestion; reads the client secret for the client-app probe (never written to disk) |
 | APIM system identities | System-assigned | *Key Vault Secrets User* (or certificate get) | Custom-domain certificate |
 | `sre-ops-eus2`, `sre-dr-cus` | UAMI + system identity | Reader, Monitoring Reader, Log Analytics Reader on the 4 lab RGs; *Key Vault Reader* on the lab Key Vault | Investigation; S10: secret **metadata** (versions, created, expiry, tags), never values |
-| Same, after `enable-sre-remediation.ps1` | UAMI | Private DNS Zone Contributor (zone); API Management Service Contributor (DR APIM); Contributor (DR Container App; primary Container App = ops only); CDN Profile Contributor (Front Door = DR only) | Approved failover steps |
+| Same, after `enable-sre-remediation.ps1` | UAMI | Private DNS Zone Contributor (zone); API Management Service Contributor (DR APIM); Contributor (DR Container App; primary Container App = ops only). No Front Door write role | Approved failover steps |
 | `id-drlab-controller-<s>` | User-assigned | AcrPull (controller ACR); Reader (5 lab RGs); Log Analytics Reader (workspace); Monitoring Metrics Publisher (DCR); SRE Agent Standard User (`sre-dr-cus`); custom `drlab-scenario-controller-<s>` on the resources the scenarios touch; *Key Vault Secrets Officer* on the secret `orders-client-secret` only; app role `Orders.Read` | Scenario Controller ([below](#scenario-controller)); S10 `BadRotation` / `Expiring` inject and reset |
 | `drlab-scenario-controller-<s>` | Entra app + **client secret** | Graph `User.Read` (sign-in only) | Easy Auth sign-in for the controller |
 
@@ -152,7 +152,7 @@ distribute the **root**, so renewals are transparent. The DR readiness task warn
 | Actor | Can | Cannot |
 |---|---|---|
 | `sre-dr-cus` (default) | Read everything in the 4 lab RGs; query Log Analytics; run read-only `az` | Any write |
-| `sre-dr-cus` (+ remediation) | Update the `api` A record; scale the DR Container App; change the DR APIM SKU; enable/disable Front Door origins | Delete DNS records/zones/links (instructions), NSGs, peerings, App Gateways, primary resources |
+| `sre-dr-cus` (+ remediation) | Update the `api` A record; scale the DR Container App; change the DR APIM SKU | Front Door (read-only), delete DNS records/zones/links (instructions), NSGs, peerings, App Gateways, primary resources |
 | `sre-ops-eus2` (+ remediation) | Scale/update the primary and DR Container Apps; DNS record update; DR APIM | Front Door, network |
 | Scenario scripts | Add/remove the named fault NSG rules; toggle on-prem↔primary peerings; ingest simulated rows; change DR `APP_VERSION`; call the HTTP trigger; S10: write tagged versions of `orders-client-secret`, delete/re-create the `orders-client` credential (deployer's Graph rights) | Anything outside the lab RGs and the lab Entra apps |
 | Scenario Controller | The same writes as the scenario scripts (fault NSG rules, peerings, Chaos start/cancel, DNS `api` record, Front Door origins, DR and primary orders-api, primary APIM `getOrder` operation policy, on-prem VM run command for the load generator) through a custom role assigned only on those resources; ingest simulated rows; fire the HTTP trigger; write versions of the one Key Vault secret `orders-client-secret` (S10) | APIM SKU/scale/settings (only operation policies on the primary APIM), other Key Vault secrets and certificates, Entra app credentials (no Graph rights — S10 `CredentialRevoked` is CLI-only), agent configuration, anything outside the lab resources |
@@ -195,7 +195,7 @@ numbered items below give the detail.
 | # | Area | Lab | Production |
 |---|---|---|---|
 | H-1 | Front Door → origin | HTTP 80, bearer tokens in cleartext, `AzureFrontDoor.Backend` tag (all tenants) + `X-Azure-FDID` policy check | HTTPS listener with a public cert, `HttpsOnly` forwarding, origin name check, **WAF_v2** with an `X-Azure-FDID` custom rule |
-| H-2 | Failback | 10-min Front Door restore delay + runbook disables/enables `agw-eus2` | Same principle: failback is deliberate and coordinated across all paths |
+| H-2 | Failback | Internal path: deliberate, approved DNS swap. Internet path: automatic Front Door failback (≈ 1 min); stateless API tolerates both regions serving briefly | Coordinate failback across all paths when data is region-pinned: probe-driven pin or `failover.ps1 -ForceFrontDoor` |
 | L-1 | APIM NSG outbound | Default outbound rules | Explicit outbound rules when a deny-all or UDR to a firewall is used |
 | L-2 | APIM topology | Two standalone **Developer** instances (no SLA, 1 unit), optional promotion to Premium | Premium **multi-region**, or two warm standalone Premium instances with APIOps |
 | L-3 | Zones | AGW + public IPs zone-redundant by platform default; APIM and Container Apps not | Zone-redundant APIM (Premium) and Container Apps |
@@ -251,16 +251,24 @@ policy_settings { enabled = true  mode = "Prevention" }
 
 Keep the APIM `X-Azure-FDID` check as defence in depth.
 
-### H-2 · Failback must be deliberate (split-brain)
+### H-2 · Failback: internal deliberate, internet automatic
 
-With an immediate automatic failback, Front Door would return internet traffic to a half-recovered East US 2 while
-`api.contoso.internal` still points at Central US — two regions serving live traffic. Harmless for this stateless
-sample, a data-consistency risk for a real application. The lab therefore:
+The internal path fails back only through a deliberate, approved DNS swap once the primary has been healthy for 15
+minutes. The internet path fails back on its own: Front Door priority routing returns traffic to `agw-eus2` as soon as
+its deep probe is healthy again (≈ 1 min in rehearsal; the configured 10-minute restore delay did not hold it back).
+The runbook does not disable the origin, because origin enable/disable is a configuration change that took ≈ 12 minutes
+to propagate and caused a flap (see [ARCHITECTURE.md](ARCHITECTURE.md#failover-and-failback)).
 
-- sets the origin group restore delay to **10 minutes** (dampens flapping), and
-- has the failover runbook (`scripts/failover.ps1` and the DR agent's `regional-failover` subagent) **disable**
-  origin `agw-eus2` after the internal DNS swap, and the failback runbook re-enable it after DNS is back on the
-  primary. Terraform ignores `enabled`/`priority` on the origins so an apply does not undo it.
+The trade-off: for a while, internet clients reach East US 2 while `api.contoso.internal` still points at Central US —
+two regions serving live traffic. Harmless for this stateless sample, a data-consistency risk for an application with
+region-pinned writable data. For such workloads:
+
+- pin the internet path deliberately with `scripts/failover.ps1 -ForceFrontDoor` (disables `agw-eus2`; allow 3–20 min
+  each way), and let `scripts/failback.ps1` re-enable it after DNS is back on the primary, or
+- use a probe-driven pin, such as a flag that makes the primary's `/health/deep` return 503 until failback, which
+  takes effect in about a minute.
+
+Terraform ignores `enabled`/`priority` on the origins so an apply does not undo a manual pin.
 
 ### L-1 · Explicit APIM outbound NSG rules
 

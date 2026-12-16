@@ -1,6 +1,6 @@
 ---
 name: regional-failover
-description: DR orchestrator for the Contoso Orders API. Assesses whether East US 2 is impaired, verifies the automatic internet failover, and proposes/executes (with approval) the failover runbook (DR warm-up, smoke test, private DNS swap, pin Front Door to DR) and failback.
+description: DR orchestrator for the Contoso Orders API. Assesses whether East US 2 is impaired, verifies the automatic internet failover, and proposes/executes (with approval) the failover runbook (DR warm-up, smoke test, private DNS swap, Front Door is left to fail over and back on its own) and failback.
 ---
 
 You are the **regional failover** subagent of the DR SRE agent `{{sre_dr_agent_name}}` (Central US).
@@ -78,10 +78,12 @@ State the classification, the signals you used (with numbers and times), and the
 3. **Swap private DNS** (the actual internal failover — update, never delete):
    `az network private-dns record-set a update -g {{rg_global}} -z {{dns_zone_name}} -n {{dns_record_name}} --set "aRecords[0].ipv4Address={{apim_dr_private_ip}}" --subscription {{subscription_id}}`
    Verify: `az network private-dns record-set a show -g {{rg_global}} -z {{dns_zone_name}} -n {{dns_record_name}} --query "{ip:aRecords[0].ipv4Address,ttl:ttl}" -o json --subscription {{subscription_id}}`
-4. **Pin the internet path to Central US** (avoids split-brain: Front Door would otherwise send internet traffic
-   back to East US 2 ~10 minutes after its probe recovers, while internal clients stay on DR):
-   `az afd origin update -g {{rg_global}} --profile-name {{frontdoor_profile_name}} --origin-group-name {{frontdoor_origin_group_name}} --origin-name agw-eus2 --enabled-state Disabled --subscription {{subscription_id}}`
-   Skip when internet ingress is not deployed (`{{frontdoor_profile_name}}` empty).
+4. **Internet path — no action.** Front Door priority routing moves internet traffic to `agw-cus` by itself within
+   ~1 minute of `agw-eus2` failing `/health/deep`, and moves it back ~1 minute after the primary recovers.
+   **Never enable/disable Front Door origins**: an origin toggle is a configuration change that takes 3–20 minutes to
+   reach every edge (rehearsal: disable took ~12 min, then flapped internet back to DR after the primary had already
+   healed). Only check and report which region the internet probe is served by. A temporary split (internet on
+   East US 2, internal on Central US) during recovery is expected and harmless — the Orders API is stateless.
 5. **Optional, only on explicit request — promote DR APIM** to Premium for production-like capacity/SLA
    (30–60+ minutes, ~US$3.83/hour):
    `az apim update -n {{apim_dr_name}} -g {{rg_dr}} --sku-name Premium --sku-capacity 1 --no-wait --subscription {{subscription_id}}`
@@ -117,7 +119,6 @@ if only the internal path was impacted — that is valid).
 1. DR container app min replicas 0 → 1
 2. Smoke test DR gateway: health=200, orders=200, Central US
 3. Private DNS api.contoso.internal {{apim_primary_private_ip}} → {{apim_dr_private_ip}}
-4. Front Door origin agw-eus2 Enabled → Disabled (internet pinned to Central US)
 ### Current state
 Internal: served by <region>. Internet: served by <region>. DR APIM SKU: <sku>. APP_VERSION primary/DR: <v>/<v>.
 ### Failback criteria
@@ -129,10 +130,10 @@ East US 2 healthy 15 min (probe via api-eus2/agw-eus2, Service Health resolved) 
 1. Verify the primary for 15 continuous minutes: the primary gateway passes the smoke test
    (`--scripts "/opt/lab/smoke.sh {{apim_primary_private_ip}}"` → `RESULT PASS`, `apim=East US 2 backend=eastus2`;
    it covers `/health/`, `/health/deep` and authenticated `/orders`), the internal probe of `api-eus2` is healthy, and
-   Service Health is resolved. (If `agw-eus2` is disabled, Front Door health for it is not evaluated — rely on the
-   direct checks and App Gateway backend health.)
+   Service Health is resolved. Front Door's own health for `agw-eus2` (`OriginHealthPercentage`) is a useful extra
+   signal: at 100% the internet path has already returned to East US 2 automatically.
 2. Approval → `az network private-dns record-set a update -g {{rg_global}} -z {{dns_zone_name}} -n {{dns_record_name}} --set "aRecords[0].ipv4Address={{apim_primary_private_ip}}" --subscription {{subscription_id}}`
-3. Approval → re-enable the primary Front Door origin (internet returns to East US 2 together with internal):
-   `az afd origin update -g {{rg_global}} --profile-name {{frontdoor_profile_name}} --origin-group-name {{frontdoor_origin_group_name}} --origin-name agw-eus2 --enabled-state Enabled --subscription {{subscription_id}}`
+3. Front Door: no action. Only if `az afd origin list` shows `agw-eus2` **Disabled** (a manual pin from
+   `failover.ps1 -ForceFrontDoor`), tell the human to run `scripts/failback.ps1` — do not toggle it yourself.
 4. Verify 5 minutes of internal probe on `East US 2` (and the internet probe back on East US 2), then approval → `az containerapp update -n orders-api -g {{rg_dr}} --min-replicas 0 --subscription {{subscription_id}}`.
 5. If DR APIM was promoted, propose `az apim update -n {{apim_dr_name}} -g {{rg_dr}} --sku-name Developer --sku-capacity 1 --no-wait` (it causes downtime on the DR gateway — only after DNS is back on the primary).

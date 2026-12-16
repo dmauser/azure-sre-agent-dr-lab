@@ -7,7 +7,7 @@ company Contoso has two kinds of API consumers:
 - **Internal (on-premises)** clients that resolve `api.contoso.internal` through private DNS. When the primary region
   fails, *someone* has to swap DNS. That someone is the DR agent, with a human approving each step.
 - **Internet** clients that come in through **Azure Front Door** → **Application Gateway** → internal APIM. Front Door
-  fails over automatically. The agent checks it and stops it from flapping back too early.
+  fails over and fails back automatically on health probes. The agent verifies it and reports; it does not touch it.
 
 Everything is deployed with Terraform and PowerShell 7. It ships ten scenarios — five regional failures (Chaos
 Studio, simulated Service Health, an ITSM major-incident webhook, DR drift, full region loss), four in-region
@@ -157,7 +157,7 @@ sequenceDiagram
   participant A as Internal APIM
   participant B as orders-api
   IC->>F: https://<endpoint>.azurefd.net/orders-api/orders
-  F->>F: pick healthy origin (priority, /health/deep, 10-min restore delay)
+  F->>F: pick healthy origin (priority, /health/deep)
   F->>G: HTTP + X-Azure-FDID
   G->>A: HTTPS (internal CA, host api.contoso.internal)
   A->>A: check X-Azure-FDID → validate-jwt
@@ -177,10 +177,9 @@ flowchart LR
   RDY -- yes --> W[1 · Scale DR app ≥ 1]
   W --> S[2 · Smoke test DR via --resolve]
   S --> DNS[3 · A record api → DR IP]
-  DNS --> O[4 · Disable AFD origin agw-eus2]
-  O --> V[Verify 3 min · report]
+  DNS --> V[Verify 3 min · report]
   V --> H{Primary healthy 15 min?}
-  H -- yes, approved --> FB[Failback: DNS → primary,<br/>enable agw-eus2, DR → 0]
+  H -- yes, approved --> FB[Failback: DNS → primary,<br/>DR → 0]
 ```
 
 ---
@@ -189,8 +188,8 @@ flowchart LR
 
 | Path | Mechanism | Automatic? | What the DR agent does |
 |---|---|---|---|
-| Internet | Front Door origin priority + deep health probe `/health/deep` (APIM → backend `/healthz`) | **Yes** (≈ 1–3 min) | Verifies it; disables `agw-eus2` during an internal failover so traffic does not split between regions when the primary recovers |
-| Internal | Private DNS A record `api.contoso.internal` (TTL 30) → DR APIM private IP | **No** | Proposes scale-up → smoke test → DNS swap → origin toggle, with one approval per step |
+| Internet | Front Door origin priority + deep health probe `/health/deep` (APIM → backend `/healthz`) | **Yes**, both ways (≈ 1 min observed) | Verifies it (read-only); Front Door fails over and fails back on its own health probes |
+| Internal | Private DNS A record `api.contoso.internal` (TTL 30) → DR APIM private IP | **No** | Proposes scale-up → smoke test → DNS swap, with one approval per step |
 | APIM itself | Two standalone Developer instances (config deployed to both) | n/a | Optional "promotion" step is documentation only; production uses Premium multi-region |
 
 ---
@@ -398,7 +397,7 @@ Full catalogue: [docs/scenarios/README.md](docs/scenarios/README.md).
 Configuration-as-code lives in [`sre-agent/`](sre-agent/): common prompts, subagents, skills (KQL library, Front Door
 origin health, APIM failover), knowledge (DR runbook, architecture), scheduled task, HTTP trigger and incident
 filters. `scripts/configure-sre-agent.ps1` uploads it through the agent data-plane API. Write permissions for the
-runbook (DNS Zone Contributor, Container Apps Contributor, CDN Profile Contributor) are opt-in through
+runbook (DNS Zone Contributor, Container Apps Contributor) are opt-in through
 `./scripts/enable-sre-remediation.ps1`. See [docs/AZURE-SRE-AGENT-SETUP.md](docs/AZURE-SRE-AGENT-SETUP.md).
 
 ---
@@ -430,8 +429,8 @@ A 45-minute script with talk tracks is in [docs/SRE-DEMO-RUNBOOK.md](docs/SRE-DE
 
 ```powershell
 ./scenarios/s0X-.../reset.ps1      # remove one scenario's fault (never fails back)
-./scripts/failback.ps1             # DNS → primary, enable agw-eus2, DR app → 0 (-WhatIf, -Force)
-./scripts/failover.ps1             # break-glass: same runbook the DR agent proposes (-WhatIf)
+./scripts/failback.ps1             # DNS → primary, DR app → 0; re-enables agw-eus2 if Disabled (-WhatIf, -Force)
+./scripts/failover.ps1             # break-glass: same runbook the DR agent proposes (-WhatIf, -ForceFrontDoor pins internet)
 ./scripts/reset-lab.ps1            # all resets + failback + baseline   (-SkipFailback)
 ./scripts/destroy-lab.ps1          # delete everything (SRE agents bill until deleted)
 ```
@@ -607,9 +606,12 @@ your approval and the opt-in roles from `enable-sre-remediation.ps1`.
 One signal (Service Health) without impact on the probe is not enough. The safety rules require ≥ 2 independent
 signals.
 
-**Why disable `agw-eus2` after an internal failover if Front Door fails over by itself?**
-Front Door returns to priority 1 ten minutes after East US 2 looks healthy again. Without the toggle, internet clients
-would go back to East US 2 while internal clients stay in Central US (split brain).
+**Why doesn't the runbook disable `agw-eus2` in Front Door?**
+Health-probe routing fails over and fails back in about a minute. Disabling an origin is a configuration change that
+took about 12 minutes to reach the edge in the 2026-12-16 rehearsal: it caused a flap and kept internet traffic on DR
+about 28 minutes after the primary healed. The trade-off: after recovery, internet clients can return to East US 2
+before internal DNS is failed back. That is harmless for this stateless API. For region-pinned writable data, pin
+deliberately with `./scripts/failover.ps1 -ForceFrontDoor` and expect a 3–20 minute delay each way.
 
 **Can I use my own API instead of orders-api?**
 Yes. Change `app_image` and the APIM API definition. Keep a `/healthz` endpoint (or change the `/health/deep`

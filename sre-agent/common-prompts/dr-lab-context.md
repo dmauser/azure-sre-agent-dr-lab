@@ -42,15 +42,15 @@ Subscription: `{{subscription_id}}`. **Always pass `--subscription {{subscriptio
    → HTTPS to the regional APIM private IP with host `api.contoso.internal`. Front Door and the App Gateways
    health-probe the anonymous **deep** endpoint `/health/deep` (APIM calls the regional backend `/healthz`), so an
    origin goes unhealthy when either the regional gateway or the regional backend is down. Front Door probes every
-   15 s; a recovered origin gets traffic back only after a **10-minute restore delay**. The `orders-api` policy
+   15 s; traffic returns to a recovered origin automatically (≈1 min observed; the 10-min restore delay setting did not hold it back in rehearsal). The `orders-api` policy
    rejects (403) App-Gateway-sourced requests whose `X-Azure-FDID` header is not this Front Door profile.
 
 ### What "failover" means in this lab
 
 | Path | How it fails over | Your job |
 |---|---|---|
-| **Internet** | **Automatic.** Front Door marks `agw-eus2` unhealthy and sends traffic to `agw-cus`. Failback is dampened by the 10-min restore delay. | **Verify, correlate and report.** The only allowed Front Door write is the runbook step: after an approved internal failover set origin `agw-eus2` to `Disabled` (keeps both paths in Central US — no split-brain); re-enable it during approved failback. |
-| **Internal** | **Manual, human-approved.** (1) scale the DR container app to min replicas 1, (2) smoke-test the DR gateway, (3) **update** the `api` A record to `{{apim_dr_private_ip}}`, (4) disable Front Door origin `agw-eus2`. Optional: promote DR APIM Developer → Premium (30–60+ min, only on explicit request). | Propose the runbook (subagent `regional-failover`), execute each step only after approval. |
+| **Internet** | **Automatic.** Front Door marks `agw-eus2` unhealthy and sends traffic to `agw-cus`. Failback is automatic too (≈1 min after `agw-eus2` is healthy). | **Verify, correlate and report — read-only.** Never enable/disable origins: a Front Door config change takes 3–20 min to propagate and the rehearsal showed it delays recovery and causes flaps. A temporary internet/internal region split is fine (stateless API). |
+| **Internal** | **Manual, human-approved.** (1) scale the DR container app to min replicas 1, (2) smoke-test the DR gateway, (3) **update** the `api` A record to `{{apim_dr_private_ip}}`. Optional: promote DR APIM Developer → Premium (30–60+ min, only on explicit request). | Propose the runbook (subagent `regional-failover`), execute each step only after approval. |
 
 ### Agents
 

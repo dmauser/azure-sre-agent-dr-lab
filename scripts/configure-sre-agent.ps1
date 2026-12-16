@@ -385,7 +385,7 @@ foreach ($key in $agents.Keys) {
             try {
                 Set-ExtendedItem $ep 'scheduledtasks' $s.name 'ScheduledTask' @{
                     name = $s.name; description = $s.description; cronExpression = $s['cronExpression']
-                    agentPrompt = $s.body; agent = $s['agent']; agentMode = ($s['agentMode'] ?? 'Review'); isEnabled = $true
+                    agentPrompt = $s.body; agent = $s['agent']; agentMode = $(if ($PSBoundParameters.ContainsKey('ResponsePlanMode')) { $ResponsePlanMode } else { $s['agentMode'] ?? 'Review' }); isEnabled = $true
                 }
                 Write-Ok "$($s.name) ($($s['cronExpression']) UTC -> $($s['agent']))"
             } catch { Write-Warn2 "$($s.name): $_  (create it in the portal: Scheduled tasks > New, cron '$($s['cronExpression'])', subagent $($s['agent']))" }
@@ -437,7 +437,7 @@ foreach ($key in $agents.Keys) {
             name = $s.name; description = $s.description
             agentPrompt = $s.body; prompt = $s.body
             agent = $s['agent']; handlingAgent = $s['agent']; agentName = $s['agent']
-            agentMode = ($s['agentMode'] ?? 'Review'); isEnabled = $true; enabled = $true
+            agentMode = $(if ($PSBoundParameters.ContainsKey('ResponsePlanMode')) { $ResponsePlanMode } else { $s['agentMode'] ?? 'Review' }); isEnabled = $true; enabled = $true
         }
         try {
             if ($found) {

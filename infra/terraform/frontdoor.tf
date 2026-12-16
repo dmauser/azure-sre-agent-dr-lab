@@ -7,11 +7,12 @@
 # fails it shifts traffic to Central US by itself - the SRE Agent's job on this
 # path is to verify, correlate and report, not to act.
 #
-# Failback is damped: a healed primary only gets traffic back after 10 minutes
-# of healthy probes. The failover runbook can pin internet traffic to DR
-# (-ForceFrontDoor disables origin agw-eus2); failback.ps1 re-enables it after
-# the private DNS record is back on the primary, so both paths fail back
-# together. `enabled` is in ignore_changes so `terraform apply` does not undo it.
+# Failback is automatic too: once agw-eus2 probes healthy, Front Door returns
+# traffic (about 1 min in rehearsal; the 10-minute restore delay below did not
+# hold it back). The runbook does not toggle origins: enable/disable is a config
+# change that can take up to 15 min to propagate. failover.ps1 -ForceFrontDoor
+# is an opt-in manual pin (disables agw-eus2); failback.ps1 re-enables it if
+# Disabled. `enabled` is in ignore_changes so `terraform apply` does not undo it.
 # -----------------------------------------------------------------------------
 
 resource "azurerm_cdn_frontdoor_profile" "lab" {

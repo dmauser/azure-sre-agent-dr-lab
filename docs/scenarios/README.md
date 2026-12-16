@@ -156,7 +156,7 @@ reference, production guidance and a rehearsal log.
 
 ## Rules that apply to every scenario
 
-- The agents run in **Review** mode: every write (scale, DNS update, Front Door origin toggle, APIM SKU) is proposed and
+- The agents run in **Review** mode: every write (scale, DNS update, APIM SKU) is proposed and
   waits for approval. Without `./scripts/enable-sre-remediation.ps1` the agents cannot execute writes — run
   `./scripts/failover.ps1` instead and narrate "this is the step the agent proposed".
 - In the regional scenarios the agents never remove the fault (NSG rules, peerings, simulated rows): they **fail over
@@ -168,8 +168,8 @@ reference, production guidance and a rehearsal log.
   failover. `CredentialRevoked` is CLI-only and its reset needs Microsoft Graph rights on the app registration
   (it re-creates the credential with `terraform apply -target`).
 - `reset.ps1` removes the fault only. After a failover, run `./scripts/failback.ps1` (or ask the agent for failback)
-  — it swaps DNS back, re-enables Front Door origin `agw-eus2` and scales the DR app back to 0.
-- Front Door returns traffic to a recovered origin only after the **10-minute restore delay**.
+  — it swaps DNS back and scales the DR app back to 0 (and re-enables Front Door origin `agw-eus2` if it was pinned).
+- Front Door fails over **and** fails back by itself on health probes (≈ 1 min each way); the runbook never touches it.
 
 ## Re-running a scenario (alert re-arm)
 

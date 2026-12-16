@@ -115,7 +115,7 @@ There is no manual input. Each step is computed from real state, and the steps m
 | 1 | **DR warm-up** | DR orders-api `minReplicas` is 1 and a revision is running | Activity log write on the container app |
 | 2 | **Smoke test DR gateway** | A `runCommand/action` on `vm-drlab-onprem` after impact start succeeded | Activity log |
 | 3 | **DNS swap** | `api` A record is the DR APIM IP | Activity log write on the record |
-| 4 | **Pin internet to DR** | Front Door origin `agw-eus2` is Disabled | Activity log write on the origin |
+| 4 | **Internet (Front Door)** | The internet probe is served by Central US. Automatic: Front Door priority routing moves it, the runbook does not touch Front Door. If `agw-eus2` was disabled manually (`failover.ps1 -ForceFrontDoor` or an older runbook), the step shows it. | Probes; activity log write on the origin if one was disabled |
 | 5 | **Verify** | Internal and internet probes return 200 from Central US. Phase becomes **Mitigated**, the RTO timer stops and is compared with the 15-minute target. | Probes |
 
 **Failback**
@@ -124,7 +124,7 @@ There is no manual input. Each step is computed from real state, and the steps m
 |---|---|---|
 | 0 | **Primary healthy** | No fault signal on East US 2 (no running Chaos, no injected faults, no firing alerts) for 15 minutes. A countdown shows the remaining stability time, the runbook criterion. |
 | 1 | **DNS back to primary** | `api` A record is the primary APIM IP |
-| 2 | **Re-enable primary origin** | `agw-eus2` is Enabled |
+| 2 | **Front Door back to primary** | The internet probe is served by East US 2 again. Automatic once `agw-eus2` probes healthy; if the origin was disabled manually, the step shows it until `failback.ps1` re-enables it. |
 | 3 | **DR back to warm standby** | DR orders-api `minReplicas` is 0 |
 | 4 | **Verify primary** | Probes return 200 from East US 2. Phase becomes **Restored** and the total failover duration is shown. |
 
@@ -277,8 +277,8 @@ value; the controller derives the same value from the revision history.
 
 **Manual failover / failback** are labelled *MANUAL FALLBACK – the SRE agents are the primary actors*:
 
-- **Failover:** DR `minReplicas` to 1, DNS to the DR IP, `agw-eus2` disabled.
-- **Failback:** the reverse. Failback refuses to run while East US 2 still has active faults.
+- **Failover:** DR `minReplicas` to 1, DNS to the DR IP. Front Door is left to its health probes.
+- **Failback:** the reverse, and re-enables `agw-eus2` if it finds it Disabled. Failback refuses to run while East US 2 still has active faults.
 
 **Never from the UI:** promoting the DR APIM SKU. The gauge shows the SKU read-only. Use
 `scripts/failover.ps1 -PromoteApim` if you need it ([ARCHITECTURE.md](ARCHITECTURE.md)).

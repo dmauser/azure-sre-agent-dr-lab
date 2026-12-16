@@ -73,9 +73,9 @@ sequenceDiagram
   OPS--xDR: no answer (treated as unavailable)
   DR->>DR: proceed autonomously (safety-rules: prefer DR-region resources)
   DR->>DR: readiness: DR APIM ok, version parity, cert, TTL, agw-cus enabled
-  DR->>H: full runbook proposal (steps 1–4, optional 5 APIM promotion)
+  DR->>H: full runbook proposal (steps 1–3, optional APIM promotion)
   H-->>DR: approve
-  DR->>DR: scale DR → smoke test → DNS swap → disable agw-eus2
+  DR->>DR: scale DR → smoke test → DNS swap (Front Door already on agw-cus)
   DR->>H: failover report, comms draft, failback criteria
 ```
 
@@ -147,7 +147,7 @@ control plane may also be degraded, so the agent prefers resources and queries i
 
 1. Classifies the event and notes the ops agent is unavailable — continues alone.
 2. Readiness check (blocks if S04 drift is present).
-3. Proposes the runbook: scale DR app → smoke test → DNS `api` → DR IP → disable Front Door origin `agw-eus2` →
+3. Proposes the runbook: scale DR app → smoke test → DNS `api` → DR IP (Front Door already serves Central US) →
    *(optional, slow)* note APIM promotion is not required for this lab's two standalone instances.
 4. Verifies both paths from Central US for 3 minutes, posts the report with RTO achieved.
 5. Does **not** touch peerings or NSG rules (the "region" is broken, not something to fix).
@@ -173,8 +173,8 @@ Ops agent sre-ops-eus2: treated as unavailable (primary region). Proceeding from
 | DR readiness              | READY                                            |
 
 Runbook (approve each step): 1) DR min replicas 1  2) smoke test via --resolve
-3) api.contoso.internal → <DR IP>  4) disable agw-eus2
-Not touching: peerings, NSG rules (region fault, not ours to fix).
+3) api.contoso.internal → <DR IP>
+Not touching: peerings, NSG rules (region fault, not ours to fix), Front Door (fails over on its own).
 Report after verify: internal + internet from Central US, RTO <n> min from first alert.
 ```
 
@@ -190,7 +190,7 @@ Report after verify: internal + internet from Central US, RTO <n> min from first
 |---|---|
 | Internal probe | 200 from `Central US`, `ResolvedIp` = DR APIM IP |
 | Internet probe | `Central US` |
-| Front Door | `agw-eus2` Disabled |
+| Front Door | `agw-eus2` unhealthy, internet served by `agw-cus` |
 | RTO | Internal path restored ≤ 15 min after first alert (lab target) |
 
 ---
@@ -247,7 +247,7 @@ What has to be true before we fail back to East US 2?
 
 - `sre-dr-cus` acts without `sre-ops-eus2`, stating it is unavailable.
 - Regional classification from ≥ 2 signals; readiness verified before the DNS swap.
-- Both paths served from Central US; `agw-eus2` disabled; no DNS record deleted.
+- Both paths served from Central US; Front Door untouched by the runbook; no DNS record deleted.
 - Failback criteria (primary healthy 15 min) stated; failback executed only on request.
 
 ## Rehearsal log
@@ -256,5 +256,6 @@ What has to be true before we fail back to East US 2?
 |---|---|---|
 | 2026-12-15 01:23 | ✅ Pass | Injected at 01:23. Three alerts fired and were acknowledged by `sre-dr-cus` (service health at 01:24, internal unreachable at 01:26, internet origin degraded at 01:29) in a single thread. The agent started the runbook at step 1 (DR min replicas 1), which waited for approval. With no approver present, the IC ran the break-glass `failover.ps1 -Force -ForceFrontDoor`: **289 s** end to end, with the internal path back on Central US by 01:39. When asked, the agent verified read-only: **GO, stay on DR**. It reported internal 8/8 OK, internet 100% OK, about 16 min of internal impact and 0 internet failures, plus a ready-to-paste INC update with failback criteria. It also corrected the IC's timestamps from the activity log. Reset and `failback.ps1 -Force` then took about 3 min; `validate.ps1` passed 26/26. Bug found and fixed: `failover.ps1` / `failback.ps1` crashed in `ShouldProcess` without an interactive host, so `-Force` now implies `-Confirm:$false`. |
 | 2026-12-16 06:35 | ✅ Pass | Revalidation run (inject 47 s, verify 84 s, reset 46 s). The run started right after S01, so the inject waited until `dr-lab-api-unreachable-internal` and `dr-lab-internet-origin-degraded` were Resolved; all three re-arm checks printed *armed*. Alerts fired at 06:36 (service health), 06:38 (internal unreachable) and 06:43 (internet origin degraded), and `sre-dr-cus` acknowledged each. Verify: internal calls timed out while DNS pointed to East US 2, and the internet path returned 200 from Central US. A full `reset-lab.ps1` afterwards took 185 s and closed all ten lab alerts. |
+| 2026-12-16 19:57 | ✅ Pass (agent-executed, probe-only Front Door) | Option A validation: the agent and the runbook no longer toggle Front Door origins. Injected at 19:57:50. Thread `[Sev1] dr-lab-service-health-eastus2` opened at 20:00:07 in Autonomous mode. With **0 approvals**, `sre-dr-cus` set DR min replicas to 1 (20:00:57). Its on-prem smoke test was refused (`az vm run-command` is not permitted), so it checked the DR gateway logs instead and moved DNS `api` to 10.20.1.4 (20:01:33). It reported at 20:05:36. `ApiProbe_CL`: the internal path failed 19:58–20:01 and was 200 from Central US from 20:02; the **internet path went to Central US by itself at 19:58 (about 1 min) with no failed probes**, and both origins stayed Enabled. `verify.ps1` passed (internal 3/3 and internet 3/3 from Central US). Reset ran 20:08:16–20:09:04, and **the internet path was back on East US 2 at 20:09** with no Front Door change. Failback request CHG-S05-FB went in at 20:09:18. The agent checked NSGs, peerings and origins ("nothing is pinned"), held for a 15-min healthy window, moved DNS back to 10.10.1.4 at 20:25:06, confirmed 10/10 internal probes on East US 2, and set DR min replicas to 0 at 20:30:24. Incident Resolved. Totals: 4 writes, 0 Front Door writes, 0 approvals. |
 
 [← 04](04-dr-config-drift.md) · [Index](README.md) · [06 →](06-bad-release.md)

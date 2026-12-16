@@ -335,6 +335,7 @@ Live rehearsal results:
 | Date (UTC) | Result | Notes |
 |---|---|---|
 | 2026-12-15 | Pass (with A2A stall, recovered) | **Inject** ~05:06–05:07: revision `orders-api--0000004` with `FAULT_LATENCY_MS=2000` (the S06 reset had created clean `0000003`). **p95** ~2.35 s on both operations vs ~5 ms baseline; `BackendTime ≈ TotalTime` (time spent in the backend); 0 × 5xx, 0 × 429. **Alert** `app-lab-orders-latency-eus2` (Sev3) fired 05:10:50; **thread** opened 05:11:41. Stalled again at the A2A step ("List configured remote agents"); recovered with `ask-agent.ps1 -Cancel`. **Classification:** config change on `0000004` — `FAULT_LATENCY_MS=2000`, found via the startup log line `FAULTS: latencyMs=2000` and the activity log. **Proposed:** `az containerapp update -n orders-api ... --remove-env-vars FAULT_LATENCY_MS` with rollback; recommended future rollbacks use revision copy from a known-good template; no failover. **DR side quiet:** yes — probes 100 % green (p95 ~2.5 s), no `dr-lab-*` alert. **Escalation variant:** not run. |
+| 2026-12-16 17:50 | ✅ Pass (agent remediated) | Autonomous plan, cooldown off. Inject 17:50:29 (`FAULT_LATENCY_MS=2000`, revision `0000028`). Alert `app-lab-orders-latency-eus2` 17:55:54 (+5.4 min), thread 17:57:10. Diagnosed by 17:58:48 with a proposed `az containerapp update … --remove-env-vars FAULT_LATENCY_MS`. Chat approval 18:03:09 (`watch-agent-thread.ps1 -AutoApprove`); the agent ran the fix at 18:03:20 (activity log caller `sre-ops-eus2`), watched 6 clean minutes and reported at 18:12:33. |
 
 ### Lessons from the rehearsal
 

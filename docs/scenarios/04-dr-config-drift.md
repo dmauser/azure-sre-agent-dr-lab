@@ -183,5 +183,6 @@ Compare the primary and DR orders-api configuration and list any drift.
 | Date (UTC) | Result | Notes |
 |---|---|---|
 | 2026-12-15 00:35 | ✅ Pass | `APP_VERSION=0.9.0-stale` injected. Readiness check returned **NO-GO** with drift as the only blocker (DR 0.9.0-stale vs primary 1.0.0). TLS expiry passed (2027-12-14) and backend health passed with the new diagnostics role. Started on demand with `./scripts/ask-agent.ps1 -Message '/agent dr-readiness …'`. |
+| 2026-12-16 18:24 | ✅ Pass (agent remediated, scheduled task) | DR `APP_VERSION=0.9.0-stale` injected. In a **chat** thread the agent found the drift and proposed the re-sync, but the write stayed a *Pending* card: chat threads run in Review mode and only the portal **Approve** button releases them (thread mode cannot be PATCHed). Re-run as a one-off **Autonomous scheduled task** (`scripts/run-agent-task.ps1` with [`agent-fix.md`](../../scenarios/s04-dr-config-drift/agent-fix.md)). Thread 18:23:59; the agent ran `az containerapp update -n orders-api -g rg-drlab-dr-cus --set-env-vars APP_VERSION=1.0.0` unattended at 18:24:18, confirmed revision `0000013` healthy and reported at 18:28:32. |
 
 [← 03](03-major-incident-p1.md) · [Index](README.md) · [05 →](05-full-region-failure.md)

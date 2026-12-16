@@ -39,7 +39,7 @@ flowchart LR
   VM --> LAW[(ApiProbe_CL)] --> AL[dr-lab-api-unreachable-internal]
   AFD --> M[OriginHealthPercentage] --> AL2[dr-lab-internet-origin-degraded]
   AL & AL2 --> DR[sre-dr-cus · regional-failover]
-  DR -->|approved| RB[warm DR · smoke test · DNS swap · disable agw-eus2]
+  DR -->|approved| RB[warm DR · smoke test · DNS swap]
 ```
 
 ### Failover sequence
@@ -61,9 +61,9 @@ sequenceDiagram
   F-->>P: internet calls served by Central US
   AM->>DR: dr-lab-api-unreachable-internal (Sev1)
   DR->>DR: triage: probe + origin health + deny rule + Service Health
-  DR->>H: Regional event (High). Proposed runbook 1–4
+  DR->>H: Regional event (High). Proposed runbook 1–3
   H-->>DR: approve each step
-  DR->>DR: scale DR app → 1, smoke test via --resolve, update A record, disable agw-eus2
+  DR->>DR: scale DR app → 1, smoke test via --resolve, update A record
   P-->>P: internal served by Central US (≤ 30 s TTL)
   DR->>H: failover report + failback criteria
 ```
@@ -155,7 +155,6 @@ internal path.
    1. `az containerapp update -n orders-api -g rg-drlab-dr-cus --min-replicas 1`
    2. Smoke test from the VM with run-command `--scripts "/opt/lab/smoke.sh <DR IP>"` (pins the hostname with `curl --resolve`) → `/health/`, `/health/deep` and `/orders-api/orders` = 200 from Central US, `RESULT PASS`
    3. `az network private-dns record-set a update … -n api --set "aRecords[0].ipv4Address=<DR IP>"`
-   4. `az afd origin update … --origin-name agw-eus2 --enabled-state Disabled` (no split-brain on recovery)
 4. Verifies `ResolvedIp = DR IP`, `ApimRegion = Central US` for 3 minutes and posts the failover report.
 
 The agent does **not** remove the `chaos-*` rule — the fault belongs to the operator, just as a real outage belongs to
@@ -184,7 +183,6 @@ Internal path: DNS still points to East US 2. Proposed runbook (approve each ste
   1. Scale DR orders-api to min 1 replica          rollback: --min-replicas 0
   2. Smoke test DR via --resolve from the VM        (read-only)
   3. api.contoso.internal A → <DR APIM IP>          rollback: A → <primary IP>
-  4. Disable Front Door origin agw-eus2             rollback: --enabled-state Enabled
 Failback criteria: primary healthy 15 min, deny rule gone, then ask me for the failback plan.
 ```
 
@@ -202,7 +200,7 @@ Failback criteria: primary healthy 15 min, deny rule gone, then ask me for the f
 | Internal probe | ≥ 95 % `200`, `ResolvedIp` = DR APIM IP, `ApimRegion = Central US` |
 | Internet probe | `ApimRegion = Central US` |
 | DNS | `api` A record = DR APIM IP, TTL 30 |
-| Front Door | `agw-eus2` `Disabled`, `agw-cus` healthy |
+| Front Door | Both origins `Enabled`; `agw-eus2` unhealthy, `agw-cus` healthy |
 | Alerts | `dr-lab-api-unreachable-internal` resolves |
 
 Before the failover, `verify.ps1` also prints **Front Door origin per edge POP** (`FrontDoorAccessLog`, last 5 min). Each POP keeps its own origin health, so a few POPs can still send traffic to `agw-eus2` (502 from the Application Gateway) for 5–8 minutes after the inject while the rest serve Central US — the table shows which ones are still converging.
@@ -225,8 +223,9 @@ az network nsg rule delete -g $o.rg_primary --nsg-name $o.apim_primary_nsg -n ch
 # Chaos Studio names its rule 'chaos-deny-apim-clientsFakeRule' and removes it itself when the experiment is cancelled.
 ```
 
-`reset.ps1` does not fail back. Failback swaps DNS to the primary, re-enables `agw-eus2` (internet traffic returns
-after Front Door's 10-minute restore delay is satisfied) and scales DR back to 0.
+`reset.ps1` does not fail back. The internet path returns to East US 2 by itself about a minute after the fault is
+removed (Front Door health probes). Failback swaps DNS to the primary and scales DR back to 0; it also re-enables
+`agw-eus2` if it was pinned with `failover.ps1 -ForceFrontDoor`.
 
 ---
 
@@ -267,5 +266,6 @@ Primary has been healthy for 15 minutes. Propose the failback plan.
 | Date (UTC) | Result | Notes |
 |---|---|---|
 | 2026-12-16 06:08 | ✅ Pass | Inject 4 s (Chaos Studio). The new re-arm check reported the rule armed. `dr-lab-api-unreachable-internal` (Sev1) fired 06:12 (~4 min) and `sre-dr-cus` acknowledged it. `dr-lab-internet-origin-degraded` (metric) followed at 06:20. Internal and client-app probes failed; the in-Azure internet probe stayed `200` from Central US. From a workstation the DFW edge POP kept returning `502` (Application Gateway) until ~06:16, 8 min after inject, while DM and PHX had already moved — `verify.ps1` now shows the origin per POP so this is visible. Verify 15 s, reset 8 s. |
+| 2026-12-16 19:02 | ✅ Pass (agent remediated, origin toggle) | Autonomous plan, cooldown off. Inject 19:02:08 (`-UseScript`), thread 19:06:34. With **0 approvals** `sre-dr-cus` warmed DR (`--min-replicas 1`, 19:07:36), moved `api.contoso.internal` to 10.20.1.4 (19:08:21) and disabled Front Door origin `agw-eus2` (19:08:26). The internal path recovered at 19:08:54 and the report landed at 19:11:35. Its `az vm run-command` smoke test is not permitted for the DR identity, so it used substitute checks. After the reset a chat approval (CHG-S01-FB) had the agent fail back: DNS → 10.10.1.4, origin re-enabled, DR min replicas → 0. `ApiProbe_CL` showed the cost of the origin toggle. Front Door's own probes moved the internet path in **≈ 1 min** each way. The disable took **≈ 12 min** to apply and swung internet back to DR after the primary had healed; the re-enable took another **≈ 12 min**, so internet stayed on DR ≈ 28 min longer than needed. The 10-minute restore delay was not observed. Led to the **no origin toggle** design ([ARCHITECTURE.md](../ARCHITECTURE.md)): the runbook leaves Front Door to its health probes and the DR agent's Front Door access is read-only. |
 
 [Index](README.md) · [02 →](02-service-health-advisory.md)

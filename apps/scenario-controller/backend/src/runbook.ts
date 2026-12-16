@@ -202,15 +202,24 @@ export function deriveRunbook(input: RunbookInput): Runbook {
       ? step('dns', 'DNS swap', 'done', `${config.apiHostname} → ${config.drIp}`, ['dns'], dnsFailover)
       : step('dns', 'DNS swap', 'pending', `${config.apiHostname} → ${config.drIp} (now ${config.primaryIp})`, ['dns']);
 
+  // Internet path: Front Door priority routing fails over and back on its own health probes. The runbook never
+  // toggles origins (a config change takes 3-20 min to propagate); a Disabled origin is a manual pin (-ForceFrontDoor).
+  const internetSeries = input.series[1] ?? [];
   const internetOnDr = servedBy(input.internet, 'dr');
+  const internetOnPrimary = servedBy(input.internet, 'primary');
+  const internetDrAt = firstServed(internetSeries, 'dr', since);
   const afd =
     afdPinned || afdBack
-      ? step('afd', 'Pin internet to DR', 'done', `Front Door origin ${config.afdPrimaryOrigin} Disabled`, ['afd', 'agw-primary'], afdPin)
-      : failingBack
-        ? step('afd', 'Pin internet to DR', 'skipped', 'Front Door origin was not disabled', ['afd'])
-        : internetOnDr
-          ? step('afd', 'Pin internet to DR', 'pending', 'Front Door already fails over on health probes - disable the primary origin to pin it', ['afd', 'agw-dr'])
-          : step('afd', 'Pin internet to DR', 'pending', `Disable ${config.afdPrimaryOrigin} so internet stays on DR until failback`, ['afd']);
+      ? step('afd', 'Internet failover', 'done', `Front Door origin ${config.afdPrimaryOrigin} Disabled (manual pin)`, ['afd', 'agw-primary'], afdPin)
+      : internetOnDr
+        ? step('afd', 'Internet failover', 'done', 'Front Door moved internet traffic to Central US on its health probes', ['afd', 'agw-dr'], undefined, internetDrAt ? iso(internetDrAt) : undefined)
+        : failoverHappened
+          ? step('afd', 'Internet failover', 'skipped', 'Internet not on Central US - Front Door decides on its health probes, no runbook action', ['afd'])
+          : step('afd', 'Internet failover', 'pending', `Automatic: Front Door switches to ${config.afdDrOrigin} when ${config.afdPrimaryOrigin} fails /health/deep`, ['afd']);
+  if (afd.status === 'done' && !afd.actor) {
+    afd.actor = 'Front Door';
+    afd.actorKind = 'platform';
+  }
 
   let mitigatedAt: number | undefined;
   if (dnsFailover) mitigatedAt = firstServed(internalSeries, 'dr', ms(dnsFailover.at));
@@ -259,10 +268,18 @@ export function deriveRunbook(input: RunbookInput): Runbook {
     ? step('dns-back', 'DNS back to primary', 'done', `${config.apiHostname} → ${config.primaryIp}`, ['dns'], dnsBack)
     : step('dns-back', 'DNS back to primary', 'pending', `${config.apiHostname} → ${config.primaryIp}`, ['dns']);
   const fbAfd = afdBack
-    ? step('afd-back', 'Re-enable primary origin', 'done', `Front Door origin ${config.afdPrimaryOrigin} Enabled`, ['afd', 'agw-primary'], afdBack)
-    : failingBack && !afdPinned
-      ? step('afd-back', 'Re-enable primary origin', 'skipped', 'Primary origin was never disabled', ['afd'])
-      : step('afd-back', 'Re-enable primary origin', 'pending', `Enable Front Door origin ${config.afdPrimaryOrigin}`, ['afd', 'agw-primary']);
+    ? step('afd-back', 'Internet back to primary', 'done', `Front Door origin ${config.afdPrimaryOrigin} re-enabled (manual pin removed)`, ['afd', 'agw-primary'], afdBack)
+    : afdPinned
+      ? step('afd-back', 'Internet back to primary', 'pending', `Origin ${config.afdPrimaryOrigin} Disabled (manual pin) - failback.ps1 re-enables it (3-20 min to apply)`, ['afd', 'agw-primary'])
+      : internetOnPrimary && failoverHappened
+        ? step('afd-back', 'Internet back to primary', 'done', 'Front Door returned internet traffic to East US 2 on its health probes', ['afd', 'agw-primary'])
+        : failoverHappened
+          ? step('afd-back', 'Internet back to primary', 'in_progress', `Automatic once ${config.afdPrimaryOrigin} passes /health/deep (~1 min)`, ['afd', 'agw-primary'])
+          : step('afd-back', 'Internet back to primary', 'pending', 'Automatic - Front Door returns traffic when the primary origin is healthy', ['afd']);
+  if (fbAfd.status === 'done' && !fbAfd.actor) {
+    fbAfd.actor = 'Front Door';
+    fbAfd.actorKind = 'platform';
+  }
   const fbScale =
     failingBack && !drWarm
       ? step('scale-back', 'DR back to warm standby', 'done', 'DR orders-api minReplicas 0', ['app-dr'], scaleBackChange)

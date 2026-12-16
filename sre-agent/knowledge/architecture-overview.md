@@ -50,10 +50,11 @@ through Front Door.
 | East US 2 region lost | Automatic to Central US | DNS swap; resolvers + zone survive in Central US |
 | One DNS resolver lost | n/a | Clients use the other resolver |
 | On-prem ↔ East US 2 link lost | n/a | DNS swap (on-prem ↔ Central US link still up) |
-| Primary recovers | Traffic returns only after the 10-min restore delay — and not at all while the runbook has `agw-eus2` disabled | Stays on DR until an approved failback |
+| Primary recovers | Traffic returns to `agw-eus2` automatically (≈1 min after its probes pass) | Stays on DR until an approved failback |
 
-Split-brain guard: after an approved internal failover the runbook disables Front Door origin `agw-eus2`, so both
-paths are served from Central US; the failback runbook re-enables it after the DNS swap back.
+No origin toggle: the runbook never touches Front Door. While internal clients wait for the approved failback,
+the internet path may already be back on East US 2 — two regions serving at once is harmless because the API is
+stateless. (Rehearsal: a manual disable took ~12 min to apply and flapped traffic after the primary had healed.)
 
 Shared state: none. Both gateways have identical APIs, policies, certificate and Entra configuration, so clients keep
 URL, trust and token after a failover. Terraform ignores the DNS record values, the APIM SKU and the Front Door origin

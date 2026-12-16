@@ -184,5 +184,6 @@ Ask the ops agent whether anything changed in orders-api in the last 2 hours.
 | Date (UTC) | Result | Notes |
 |---|---|---|
 | 2026-12-15 00:40 | ✅ Pass (variant A) | The HTTP trigger created the thread immediately, and the agent returned "advisory only, NO-GO for failover" with an evidence table and an INC update. Its A2A call to `sre-ops-eus2` hung for 15+ min (the ops agent was busy with another thread), and new messages got 422 "busy". Recovered with `ask-agent.ps1 -ThreadId <id> -Cancel`. The trigger prompt now names the runbook's *Communications templates* section explicitly. |
+| 2026-12-16 | ✅ Pass (no-go, 0 writes) | Agent-remediation campaign, Autonomous plan. The trigger thread answered **NO-GO** in ≈ 3.3 min after 11 read-only `az` commands and **no writes**. It recognised the P1 as stale: the earlier episode had already self-healed, probes were green and no `dr-lab-*` alert was Fired. It recorded the pattern in its debugging memory. Reset is a no-op. |
 
 [← 02](02-service-health-advisory.md) · [Index](README.md) · [04 →](04-dr-config-drift.md)

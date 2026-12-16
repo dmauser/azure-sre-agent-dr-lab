@@ -230,8 +230,8 @@ export function Scenarios({
         'MANUAL FALLBACK. In this lab the Azure SRE Agents are the primary actors and run this runbook with human approval. Use this only if the agents are unavailable.',
       details:
         kind === 'failover'
-          ? ['DR orders-api minReplicas 0 → 1 and wait for a ready replica', 'api.contoso.internal → DR APIM IP', 'Disable Front Door origin agw-eus2', 'APIM SKU is NOT changed (read-only here)']
-          : ['Refuses while faults are still active', 'api.contoso.internal → primary APIM IP', 'Enable Front Door origin agw-eus2', 'DR orders-api minReplicas → 0'],
+          ? ['DR orders-api minReplicas 0 → 1 and wait for a ready replica', 'api.contoso.internal → DR APIM IP', 'Front Door moves internet to Central US on its own probes (no origin change)', 'APIM SKU is NOT changed (read-only here)']
+          : ['Refuses while faults are still active', 'api.contoso.internal → primary APIM IP', 'Front Door returns internet automatically (re-enables agw-eus2 only if manually pinned)', 'DR orders-api minReplicas → 0'],
       label: `Manual ${kind}`,
       destructive: true,
       run: () => api.manual(kind),
@@ -258,7 +258,7 @@ export function Scenarios({
           <p className="scenario-summary">
             The SRE Agents (<span className="mono">sre-dr-cus</span>) own the runbook and ask for approval. These buttons are the break-glass path when they cannot.
           </p>
-          <p className="muted small">DNS swap, Front Door origin pin and DR replicas. APIM SKU promotion is never done from this console.</p>
+          <p className="muted small">DNS swap and DR replicas; Front Door follows its health probes. APIM SKU promotion is never done from this console.</p>
           <div className="scenario-actions">
             <button className="btn warn" disabled={busy} onClick={() => askManual('failover')}>
               Fail over

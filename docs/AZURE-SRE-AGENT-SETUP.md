@@ -344,12 +344,12 @@ What is the p95 latency of the Orders API in the last hour?
 | API Management Service Contributor | DR APIM | ✓ | ✓ |
 | Contributor | DR Container App | ✓ | ✓ |
 | Contributor | primary Container App | ✓ | |
-| CDN Profile Contributor | Front Door profile | | ✓ (runbook origin toggle: disable `agw-eus2` after failover, re-enable on failback) |
 
 No network write access (peerings, NSGs) is ever granted: the agents must not "fix" an injected fault by
-undoing it — they fail over around it, just as they would with a real regional outage. The only Front Door write the
-DR agent's instructions allow is the origin enable/disable step that keeps internet and internal traffic in the same
-region (split-brain guard; Front Door's 10-minute restore delay would otherwise pull internet traffic back on its own).
+undoing it — they fail over around it, just as they would with a real regional outage. Neither agent gets Front Door
+write access either: Front Door fails over and fails back on its own health probes, and the DR agent only reads origin
+health. A runbook origin toggle was removed after a rehearsal showed it took about 12 minutes to propagate and caused a
+flap (see [ARCHITECTURE.md](ARCHITECTURE.md#failover-and-failback)).
 
 ### Approval gate for writes
 
@@ -380,6 +380,34 @@ Under the hood: `GET`/`PUT {agentEndpoint}/api/v2/agent/settings/global` with
 `{"permissions":{"allow":[],"ask":[],"deny":[]}}` and an `If-Match` header (the current ETag, or `*` on first
 create). The S06/S07/S08 `inject.ps1` scripts check the gate, and warn when it is off or the plan is Autonomous.
 Their `verify.ps1` lists every write the agents made since the inject.
+
+### Agent-executed remediation rehearsals
+
+On 2026-12-16 every scenario was re-run with the agent performing the fix itself (plans Autonomous, cooldown 0).
+Two helper scripts drive these runs:
+
+```powershell
+# Follow the incident thread, reply "approve" when the agent pauses, print every az command it runs
+./scripts/watch-agent-thread.ps1 -Agent dr -TitleMatch 'dr-lab' -After (Get-Date).AddMinutes(-5) -AutoApprove -MaxApprovals 6
+
+# No alert to open a thread (S04 drift)? Run a pre-approved prompt as a one-off Autonomous scheduled task
+./scripts/run-agent-task.ps1 -Agent dr -Name s04-drift-resync -Prompt (Get-Content ./scenarios/s04-dr-config-drift/agent-fix.md -Raw)
+```
+
+| Scenario | Who fixed it | Notes |
+|---|---|---|
+| S01 / S05 | `sre-dr-cus`, unattended | Warm DR, DNS swap, verify. Failback ran after a chat approval. Front Door is never toggled (see [ARCHITECTURE.md](ARCHITECTURE.md#failover-and-failback)). |
+| S02 / S03 / S09 | none (advisory) | Read-only by design: no-go or report, 0 writes. |
+| S04 | `sre-dr-cus` via scheduled task | A chat thread runs in Review mode, so its write waits for the portal **Approve** click. |
+| S06 / S07 / S08 | `sre-ops-eus2` after a chat "approve" | S08 needs APIM Service Contributor on the primary APIM. The fix lands as a `<base/>`-only policy because `az rest` PUT/DELETE is refused. |
+| S10 | human (`reset.ps1`) | Diagnosis only: the write tool refuses every `az keyvault` command and `az rest` PUT, so no RBAC role can enable the rollback. |
+
+The agent's **write tool** limits found in these runs:
+- It refuses `az rest` PUT and DELETE, and all `az keyvault` commands.
+- `az vm run-command` is not permitted for the DR identity.
+- A chat thread's mode cannot be changed through the API (PATCH returns 405).
+
+Afterwards restore Review mode with `./scripts/configure-sre-agent.ps1 -Agent both -SkipA2A`.
 
 ## 9. Cost guard-rails
 

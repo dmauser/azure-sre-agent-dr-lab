@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">Internet request path - normal vs failover</title>
-  <desc id="d">Azure Front Door routes to the East US 2 Application Gateway (priority 1). When the primary APIM stops answering the health probe, Front Door marks agw-eus2 unhealthy and sends traffic to agw-cus (priority 2).</desc>
+  <desc id="d">Azure Front Door routes to the East US 2 Application Gateway (priority 1). When the primary APIM stops answering the health probe, Front Door marks agw-eus2 unhealthy and sends traffic to agw-cus (priority 2). When agw-eus2 probes healthy again, Front Door fails back by itself.</desc>
   <defs>
     <marker id="arr-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0078D4"/></marker>
     <marker id="arrs-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0078D4"/></marker>
@@ -111,7 +111,7 @@
   <text x="1075" y="268" font-size="13" font-weight="600" fill="#1F2937" text-anchor="start">Azure Front Door Standard</text>
   <text x="1039" y="287" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">og-apim · restore delay 10 min</text>
   <text x="1039" y="302" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">probe GET /health/deep (→ orders-api /healthz)</text>
-  <text x="1039" y="317" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">agw-eus2 unhealthy + disabled → priority 2</text>
+  <text x="1039" y="317" font-size="11" font-weight="normal" fill="#4B5563" text-anchor="start">agw-eus2 unhealthy → priority 2</text>
   <path d="M 1185 207 L 1185 243" fill="none" stroke="#7C3AED" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
   <rect x="840" y="395" width="325" height="360" rx="10" fill="#F0F7FF" stroke="#0078D4" stroke-width="1.6" stroke-dasharray="6 4"/>
   <text x="856" y="419" font-size="13" font-weight="bold" fill="#0078D4" text-anchor="start">EAST US 2</text>
@@ -171,7 +171,7 @@
   <path d="M 1367 633 L 1367 666" fill="none" stroke="#7C3AED" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
   <path d="M 1125 341 L 1125 370 L 1002 370 L 1002 438" fill="none" stroke="#DC2626" stroke-width="1.6" stroke-dasharray="3 4" stroke-linejoin="round" marker-end="url(#arr-red)"/>
   <path d="M 1245 341 L 1245 370 L 1367 370 L 1367 438" fill="none" stroke="#7C3AED" stroke-width="2.8" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
-  <text x="1010" y="387" font-size="10.5" font-weight="normal" fill="#DC2626" text-anchor="start" font-style="italic">probe fails → unhealthy → runbook disables origin</text>
+  <text x="1010" y="387" font-size="10.5" font-weight="normal" fill="#DC2626" text-anchor="start" font-style="italic">probe fails → origin unhealthy → traffic moves</text>
 
   <!-- Footer notes and legend -->
   <rect x="40" y="797" width="1520" height="96" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
@@ -184,7 +184,7 @@
   <polygon points="340.4,842.0 334.0,852.4 338.8,852.4 336.4,861.2 344.4,849.2 339.6,849.2 342.8,842.0" fill="#DC2626" stroke="#FFFFFF" stroke-width="0.8"/>
   <text x="386" y="856" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="start">Injected fault (S01)</text>
   <text x="640" y="817" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">• Failover is automatic: Front Door stops using agw-eus2 once /health/deep fails (backend checked end to end).</text>
-  <text x="640" y="836" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">• The DR runbook then disables origin agw-eus2, so it cannot flap back; failback re-enables it after the DNS swap back.</text>
-  <text x="640" y="855" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">• Restore delay 10 min: a recovered origin must stay healthy for 10 min before it receives traffic again.</text>
+  <text x="640" y="836" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">• The DR runbook does not touch Front Door: origin enable/disable is a config change that can take up to 15 min.</text>
+  <text x="640" y="855" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">• Failback is automatic: once agw-eus2 probes healthy, Front Door returns traffic (≈ 1 min observed).</text>
   <text x="640" y="874" font-size="11.5" font-weight="normal" fill="#4B5563" text-anchor="start">• APIM rejects AGW-sourced requests without the lab's X-Azure-FDID header, so AGW public IPs can't bypass Front Door.</text>
 </svg>

@@ -23,11 +23,9 @@ description: Guardrails for regional failover and failback in the Contoso DR lab
   are not regional events, and failing over would just move the problem.
 - **Smoke-test before cutover.** Never point DNS at the DR gateway until `/health/` **and** an authenticated
   `GET /orders-api/orders` through `{{apim_dr_private_ip}}` return 200 from Central US.
-- **Internet path fails over automatically.** Front Door moves traffic to `agw-cus` on its own. The **only**
-  Front Door change you may propose is the runbook step that sets origin `agw-eus2` to `Disabled` after an
-  approved internal failover (pins internet traffic to Central US so both paths stay on one region — no
-  split-brain) and back to `Enabled` during an approved failback. Never change priorities, weights, routes, the
-  origin group, App Gateways, WAF/header rules or their NSGs.
+- **Internet path fails over automatically.** Front Door moves traffic to `agw-cus` on its own. It also fails
+  back on its own. **Never change Front Door** — no origin enable/disable (config changes take 3–20 min to
+  propagate and fight the health probes), priorities, weights, routes, the origin group, App Gateways, WAF/header rules or their NSGs.
 - **Failback only after the primary is healthy for 15 continuous minutes** (probe through `api-eus2` / Front Door
   origin `agw-eus2` healthy, Service Health resolved) **and** a human explicitly requests failback.
 - **Prefer DR-region resources when the primary control plane is degraded.** Read state from `{{rg_dr}}`,

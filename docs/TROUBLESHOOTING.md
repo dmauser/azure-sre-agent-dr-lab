@@ -118,10 +118,12 @@ Terraform after recreating the profile). `/health/` and `/health/deep` are not s
 
 ### Front Door answers 200 but from the wrong region after reset
 
-- Front Door returns to priority 1 only after the **10-minute restore delay** once `agw-eus2` is healthy again.
-- If a failover ran (`failover.ps1` or the agent runbook), `agw-eus2` is **disabled** on purpose (split-brain guard)
-  and stays on Central US until `failback.ps1` (or the agent's approved failback) re-enables it. `reset-lab.ps1`
-  includes the failback.
+- Front Door returns to priority 1 by itself, usually about a minute after `agw-eus2` probes healthy again (a 10-minute
+  restore delay is configured, but it did not hold traffic back in rehearsal). Check `/health/deep` through
+  `agw-eus2` if it does not.
+- If someone pinned internet traffic with `failover.ps1 -ForceFrontDoor`, `agw-eus2` is **disabled** and stays on
+  Central US until `failback.ps1` re-enables it (`reset-lab.ps1` includes the failback). Origin enable/disable is a
+  configuration change: allow 3–20 minutes for either direction to reach every edge location.
 - Check: `az afd origin list -g <rg_global> --profile-name <profile> --origin-group-name og-apim --query "[].{n:name,e:enabledState}" -o table`.
 
 ## Probe and telemetry

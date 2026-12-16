@@ -127,7 +127,7 @@ expected, not a contradiction.
 6. **Fix (one change, with rollback):**
    - **Bad rotation** (newest version created at ~`T0`, AADSTS7000215, previous version still valid): roll back the
      vault — re-write the last good version's value as the newest version (lab: `scenarios\s10-app-identity-failure\reset.ps1`;
-     the agent cannot read secret values, so a human or the controller does it). Consumers pick it up on their next read.
+     the agent cannot read secret values and its write tool refuses `az keyvault` / `az rest` PUT even with RBAC, so a human or the controller does it - say so up front instead of trying). Consumers pick it up on their next read.
    - **Credential revoked or expired** (AADSTS7000215 with no recent vault change, or AADSTS7000222): rotate properly —
      (1) add a **new** password credential to the app registration, (2) write it to Key Vault as a new version with the
      same `contentType` and an expiry equal to the credential end date, (3) let consumers pick it up and verify,

@@ -10,9 +10,13 @@
     Role                                    Scope                                  sre-ops-eus2  sre-dr-cus
     Private DNS Zone Contributor            private DNS zone (contoso.internal)         x            x
     API Management Service Contributor      DR APIM instance                            x            x
+    API Management Service Contributor      primary APIM instance (S08 policy fix)      x
     Contributor                             DR Container App                            x            x
     Contributor                             primary Container App                       x
-    CDN Profile Contributor                 Front Door profile                                       x
+
+  Front Door stays read-only on purpose: it fails over and back by itself on health probes, and an origin
+  enable/disable takes 3-20 min to propagate (rehearsal: it delayed recovery and flapped traffic). Earlier lab
+  versions granted the DR agent CDN Profile Contributor; this script revokes that legacy assignment.
 
   No network (peering / NSG) write access is granted on purpose: the agents must not "fix" the injected
   faults by changing network plumbing; they fail over instead.
@@ -20,6 +24,10 @@
   "After approval" depends on the global 'ask' tool access policy that configure-sre-agent.ps1 sets on
   RunAzCliWriteCommands / RunKubectlWriteCommand (-WriteApproval Ask, the default). Review mode alone did not
   pause the ops subagent's az writes; without the policy these roles let it fix S06/S07/S08 unattended.
+
+  Key Vault is deliberately absent: the agents keep Key Vault Reader (metadata only). Granting Secrets Officer does
+  not help - the agent write tool refuses every az keyvault command and az rest PUT - so the S10 bad-rotation
+  rollback stays a human step (verified in rehearsal).
 
 .EXAMPLE
   ./scripts/enable-sre-remediation.ps1
@@ -40,6 +48,7 @@ $app = if ($o['aca_app_name']) { $o['aca_app_name'] } else { 'orders-api' }
 
 $scopeDns = Get-LabResourceId $o['rg_global'] 'Microsoft.Network/privateDnsZones' (Get-ZoneName $o)
 $scopeDrApim = Get-LabResourceId $o['rg_dr'] 'Microsoft.ApiManagement/service' $o['apim_dr_name']
+$scopePrimaryApim = Get-LabResourceId $o['rg_primary'] 'Microsoft.ApiManagement/service' $o['apim_primary_name']
 $scopeDrApp = Get-LabResourceId $o['rg_dr'] 'Microsoft.App/containerApps' $app
 $scopePrimaryApp = Get-LabResourceId $o['rg_primary'] 'Microsoft.App/containerApps' $app
 $scopeAfd = if ($o['frontdoor_profile_name']) { Get-LabResourceId (Get-AfdResourceGroup $o) 'Microsoft.Cdn/profiles' $o['frontdoor_profile_name'] } else { $null }
@@ -50,8 +59,8 @@ $common = @(
     @{ role = 'Contributor'; scope = $scopeDrApp }
 )
 $agents = @(
-    @{ name = $o['sre_ops_agent_name']; principal = $o['sre_ops_principal_id']; roles = $common + @(@{ role = 'Contributor'; scope = $scopePrimaryApp }) },
-    @{ name = $o['sre_dr_agent_name']; principal = $o['sre_dr_principal_id']; roles = $common + $(if ($scopeAfd) { @(@{ role = 'CDN Profile Contributor'; scope = $scopeAfd }) } else { @() }) }
+    @{ name = $o['sre_ops_agent_name']; principal = $o['sre_ops_principal_id']; roles = $common + @(@{ role = 'Contributor'; scope = $scopePrimaryApp }, @{ role = 'API Management Service Contributor'; scope = $scopePrimaryApim }) },
+    @{ name = $o['sre_dr_agent_name']; principal = $o['sre_dr_principal_id']; roles = $common }
 )
 
 Write-Step "$(if ($Remove) { 'Revoking' } else { 'Granting' }) SRE agent remediation roles"
@@ -76,6 +85,15 @@ foreach ($a in $agents) {
                 Write-Ok "  + $($r.role) on $short"; $done++
             }
         }
+    }
+}
+# Legacy: the DR agent no longer toggles Front Door origins - revoke the old write role if it is still there.
+$dr = $agents[1]
+if ($scopeAfd -and $dr.principal) {
+    $legacy = @(Invoke-Az @('role', 'assignment', 'list', '--assignee', $dr.principal, '--role', 'CDN Profile Contributor', '--scope', $scopeAfd, '--query', '[].id') -AllowFail)
+    if ($legacy.Count -and $PSCmdlet.ShouldProcess("$($dr.name): CDN Profile Contributor on Front Door", 'Remove legacy role assignment')) {
+        Invoke-Az @('role', 'assignment', 'delete', '--assignee', $dr.principal, '--role', 'CDN Profile Contributor', '--scope', $scopeAfd) -Raw | Out-Null
+        Write-Ok "  - CDN Profile Contributor on Front Door removed from $($dr.name) (legacy; Front Door is read-only)"; $done++
     }
 }
 Update-LabState @{ sreRemediationEnabled = (-not $Remove) } | Out-Null

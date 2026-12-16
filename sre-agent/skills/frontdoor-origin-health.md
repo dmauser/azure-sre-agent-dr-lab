@@ -19,11 +19,12 @@ Internet client ─► Front Door endpoint {{frontdoor_endpoint_hostname}}
   App Gateway probes use it, so an origin is unhealthy when **either** the regional gateway **or** the regional
   backend is down — not only on gateway loss. Side effect: the probes keep the DR Container App warm.
 - Front Door sends all traffic to `agw-eus2` while it is healthy and to `agw-cus` when its probes fail
-  (sample size 4, 2 successes required → typically 30–90 s). **Failback is dampened**: a recovered origin only
-  receives traffic again after the **10-minute restore delay** (`restore_traffic_time_to_healed_or_new_endpoint_in_minutes`).
-- After an approved internal failover the runbook **disables** `agw-eus2` so internet and internal traffic stay in
-  the same region (no split-brain); failback re-enables it. `enabledState == Disabled` on `agw-eus2` during a
-  failover is therefore **expected**, not a fault. Terraform ignores `enabled`/`priority` drift on the origins.
+  (sample size 4, 2 successes required → typically 30–90 s). **Failback is automatic**: once `agw-eus2` passes
+  its probes, traffic returns within ≈1 min (the 10-min `restore_traffic_time_to_healed_or_new_endpoint_in_minutes`
+  setting did not delay it in rehearsal — do not promise a 10-min hold).
+- The runbook **never** toggles origins: an enable/disable is a config change that takes 3–20 min to reach all
+  edges. `enabledState == Disabled` on `agw-eus2` means someone pinned it manually (`failover.ps1 -ForceFrontDoor`)
+  — report it; `scripts/failback.ps1` re-enables it. Terraform ignores `enabled`/`priority` drift on the origins.
 - Only **our** Front Door profile is accepted: the App Gateway NSGs (`{{agw_primary_nsg}}`, `{{agw_dr_nsg}}`) allow port
   80 only from the `AzureFrontDoor.Backend` service tag (rule `allow-frontdoor-http`), and the `orders-api` APIM
   policy rejects requests coming from the App Gateway subnets whose `X-Azure-FDID` header is not this profile's id
