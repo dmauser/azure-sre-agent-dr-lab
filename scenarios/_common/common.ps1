@@ -13,8 +13,10 @@ $script:OnPremCidr = '10.0.0.0/16'
 $script:PrimaryAgwSubnet = '10.10.6.0/24'
 
 # Loads the Terraform outputs (cached in .lab-state.json) and pins the subscription for Invoke-Az.
-function Get-LabOutputs([switch]$Refresh) {
+function Get-LabOutputs([switch]$Refresh, [string[]]$Require) {
     $o = Get-TfOutputs -Refresh:$Refresh
+    # The terraform output cache is fast; only pay for a 'terraform output' run when a needed key is missing.
+    if (-not $Refresh -and $Require -and @($Require | Where-Object { -not $o[$_] }).Count) { $o = Get-TfOutputs -Refresh }
     Set-LabSubscription $o['subscription_id']
     return $o
 }
@@ -147,16 +149,69 @@ function Send-SimulatedServiceHealth {
 # ------------------------------------------------------------ Observability ----
 
 
-# Fired alerts (Alerts Management) whose rule name starts with $Prefix, in the last $TimeRange.
-function Get-FiredAlerts([string]$Prefix = 'dr-lab-', [ValidateSet('1h', '1d', '7d', '30d')][string]$TimeRange = '1h') {
+# Any date (string or DateTime/DateTimeOffset) as 'yyyy-MM-dd HH:mm' UTC, so tables never mix local and UTC times.
+function Format-LabUtc($Value) {
+    if ($null -eq $Value -or "$Value" -eq '') { return '' }
+    if ($Value -is [datetimeoffset]) { return $Value.UtcDateTime.ToString('yyyy-MM-dd HH:mm') }
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime().ToString('yyyy-MM-dd HH:mm') }
+    return ([datetimeoffset]::Parse([string]$Value, [cultureinfo]::InvariantCulture)).UtcDateTime.ToString('yyyy-MM-dd HH:mm')
+}
+
+# Every alert (Alerts Management) in the subscription for the last $TimeRange, all pages, newest first.
+# nextLink is an absolute URL with '&'-joined query parameters; it is split into -UrlParameters because an
+# '&' inside an az rest --url breaks on Windows (cmd.exe treats it as a command separator).
+function Get-LabAlerts([ValidateSet('1h', '1d', '7d', '30d')][string]$TimeRange = '1h') {
     $sub = Get-LabSubscriptionId
-    $r = Invoke-AzRest -Method get -Url "/subscriptions/$sub/providers/Microsoft.AlertsManagement/alerts?api-version=2019-05-05-preview" `
-        -UrlParameters @("timeRange=$TimeRange") -AllowFail
-    if (-not $r -or -not $r['value']) { return @() }
-    return @($r['value'] | Where-Object { $_['name'] -like "$Prefix*" -or ([string]$_['properties']['essentials']['alertRule']) -match "/$([regex]::Escape($Prefix))" } | ForEach-Object {
+    $url = "/subscriptions/$sub/providers/Microsoft.AlertsManagement/alerts?api-version=2019-05-05-preview"
+    $params = @("timeRange=$TimeRange", 'pageCount=250', 'sortBy=startDateTime', 'sortOrder=desc')
+    $all = [System.Collections.Generic.List[object]]::new()
+    for ($page = 0; $page -lt 10; $page++) {
+        $r = Invoke-AzRest -Method get -Url $url -UrlParameters $params -AllowFail
+        if (-not $r) { break }
+        foreach ($a in @($r['value'])) { if ($a) { $all.Add($a) } }
+        $next = [string]$r['nextLink']
+        if (-not $next) { break }
+        $u = [uri]$next
+        $url = $u.AbsolutePath
+        $params = @($u.Query.TrimStart('?').Split('&') | Where-Object { $_ } | ForEach-Object { [uri]::UnescapeDataString($_) })
+    }
+    return @($all | ForEach-Object {
             $e = $_['properties']['essentials']
-            [pscustomobject]@{ Id = ([string]$_['id']).Split('/')[-1]; Name = $_['name']; Severity = $e['severity']; Condition = $e['monitorCondition']; State = $e['alertState']; Fired = $e['startDateTime'] }
+            $rule = ([string]$e['alertRule']).Split('/')[-1]
+            [pscustomobject]@{
+                Id        = ([string]$_['id']).Split('/')[-1]
+                Name      = [string]$_['name']
+                Rule      = $rule
+                Severity  = $e['severity']
+                Condition = $e['monitorCondition']
+                State     = $e['alertState']
+                Fired     = $e['startDateTime']
+                Resolved  = $e['monitorConditionResolvedDateTime']
+            }
         })
+}
+
+# Alerts whose name or rule starts with $Prefix, in the last $TimeRange (all pages). Pass -From to filter an
+# already-fetched Get-LabAlerts result instead of calling the API again.
+function Get-FiredAlerts([string]$Prefix = 'dr-lab-', [ValidateSet('1h', '1d', '7d', '30d')][string]$TimeRange = '1h', [object[]]$From) {
+    $src = if ($PSBoundParameters.ContainsKey('From')) { @($From) } else { @(Get-LabAlerts $TimeRange) }
+    return @($src | Where-Object { $_ -and ($_.Name -like "$Prefix*" -or $_.Rule -like "$Prefix*") } |
+            Select-Object Id, Name, Severity, Condition, State, Fired, Resolved)
+}
+
+# A stateful log alert raises ONE alert and stays monitorCondition=Fired until the condition has been clear for
+# three 5-minute evaluations (~15-20 min after the errors stop). While it is Fired, a re-inject raises NO new alert,
+# so the SRE Agent gets no new incident. Closing the alert (alertState) does not re-arm it. Call this at inject.
+function Test-AlertRearmed([string]$Prefix) {
+    $stuck = @(Get-FiredAlerts $Prefix '1d' | Where-Object { $_.Condition -eq 'Fired' })
+    if (-not $stuck.Count) { Write-Ok "Alert rule $Prefix* is armed (no Fired alert): the inject will raise a new incident"; return $true }
+    foreach ($a in $stuck) {
+        $age = [int]((Get-Date).ToUniversalTime() - ([datetime]$a.Fired).ToUniversalTime()).TotalMinutes
+        Write-Warn2 "$($a.Name) is still Fired (raised $age min ago, state $($a.State)). Azure Monitor will NOT raise a new alert"
+    }
+    Write-Warn2 '  for this inject until it auto-resolves (~15-20 min after the errors stopped). The fault and the errors are real, but the'
+    Write-Warn2 '  SRE Agent gets no new incident: wait for monitorCondition=Resolved (docs/TROUBLESHOOTING.md#alerts), or ask the agent directly.'
+    return $false
 }
 
 # Closes this scenario's open alerts (alertState New/Acknowledged -> Closed) after a reset.
@@ -237,24 +292,63 @@ function Get-GetOrderPolicyUrl([hashtable]$Outputs) {
 }
 
 # Removes every FAULT_* env var from the primary orders-api (and optionally restores APP_VERSION) in ONE update.
-function Reset-AcaFaults([hashtable]$Outputs, [string]$App = 'orders-api', [string]$AppVersion) {
-    $envs = Invoke-Az @('containerapp', 'show', '-g', $Outputs['rg_primary'], '-n', $App, '--query', 'properties.template.containers[0].env')
+# -NoWait starts the update and returns the revision it replaces (or $null when nothing changed), so the caller can
+# overlap other slow work (the VM run-command) and then call Wait-AcaRevisionReady.
+function Reset-AcaFaults([hashtable]$Outputs, [string]$App = 'orders-api', [string]$AppVersion, [switch]$NoWait) {
+    $show = Invoke-Az @('containerapp', 'show', '-g', $Outputs['rg_primary'], '-n', $App)
+    $envs = $show['properties']['template']['containers'][0]['env']
     $faults = @($envs | Where-Object { ([string]$_['name']).StartsWith('FAULT_') } | ForEach-Object { [string]$_['name'] })
     $current = @($envs | Where-Object { $_['name'] -eq 'APP_VERSION' } | ForEach-Object { [string]$_['value'] })
     $needVersion = $AppVersion -and ($current -notcontains $AppVersion)
-    if (-not $faults.Count -and -not $needVersion) { Write-Ok "Primary $App already at baseline (no FAULT_* vars$(if ($AppVersion) { ", APP_VERSION=$AppVersion" }))"; return }
+    if (-not $faults.Count -and -not $needVersion) { Write-Ok "Primary $App already at baseline (no FAULT_* vars$(if ($AppVersion) { ", APP_VERSION=$AppVersion" }))"; return $null }
     $azArgs = @('containerapp', 'update', '-g', $Outputs['rg_primary'], '-n', $App)
     if ($faults.Count) { $azArgs += '--remove-env-vars'; $azArgs += $faults }
     if ($needVersion) { $azArgs += @('--set-env-vars', "APP_VERSION=$AppVersion") }
+    if ($NoWait) { $azArgs += '--no-wait' }
     Invoke-Az $azArgs | Out-Null
-    Write-Ok "Primary $App reset: removed [$($faults -join ', ')]$(if ($needVersion) { "; APP_VERSION -> $AppVersion" })"
+    Write-Ok "Primary $App reset$(if ($NoWait) { ' started' }): removed [$($faults -join ', ')]$(if ($needVersion) { "; APP_VERSION -> $AppVersion" })"
+    return [string]$show['properties']['latestRevisionName']
+}
+
+# Waits until a container app update has produced a new, ready revision (after an 'az containerapp update --no-wait').
+function Wait-AcaRevisionReady([string]$ResourceGroup, [string]$App, [string]$PreviousRevision, [int]$TimeoutSeconds = 420) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    do {
+        $s = Invoke-Az @('containerapp', 'show', '-g', $ResourceGroup, '-n', $App, '--query',
+            '{state:properties.provisioningState, latest:properties.latestRevisionName, ready:properties.latestReadyRevisionName}') -AllowFail
+        if ($s -and $s['state'] -eq 'Succeeded' -and $s['latest'] -and $s['latest'] -ne $PreviousRevision -and $s['ready'] -eq $s['latest']) {
+            Write-Ok "$App revision $($s['latest']) is ready"; return [string]$s['latest']
+        }
+        if ($s -and $s['state'] -eq 'Failed') { throw "$App update failed (provisioningState=Failed, latest revision $($s['latest']))" }
+        Start-Sleep -Seconds 10
+    } while ((Get-Date) -lt $deadline)
+    throw "$App did not get a ready revision within $TimeoutSeconds s (previous $PreviousRevision)"
+}
+
+# Starts an env-var update on the primary app without waiting, so a VM run-command can run meanwhile.
+# Returns the revision being replaced, or $null when every value is already set (no new revision would be created).
+function Start-AcaEnvUpdate([hashtable]$Outputs, [string]$App, [string[]]$SetEnvVars) {
+    $show = Invoke-Az @('containerapp', 'show', '-g', $Outputs['rg_primary'], '-n', $App)
+    $envs = @($show['properties']['template']['containers'][0]['env'])
+    $changed = @($SetEnvVars | Where-Object {
+            $k, $v = $_ -split '=', 2
+            -not ($envs | Where-Object { $_['name'] -eq $k -and [string]$_['value'] -eq $v })
+        })
+    if (-not $changed.Count) { Write-Ok "$App already has $($SetEnvVars -join ' ') (no new revision)"; return $null }
+    Invoke-Az (@('containerapp', 'update', '-g', $Outputs['rg_primary'], '-n', $App, '--no-wait', '--set-env-vars') + $SetEnvVars) | Out-Null
+    return [string]$show['properties']['latestRevisionName']
 }
 
 # Shared verify output for the in-region scenarios (S06-S08).
-function Show-InRegionStatus([hashtable]$Outputs, [string]$Id, [string]$Title, [int]$Minutes = 15, [string[]]$EnvNames = @('APP_VERSION')) {
+# $AlertPrefix is the scenario's own rule (e.g. app-lab-orders-5xx): only a Fired alert raised after the inject counts;
+# older Fired alerts are flagged as stale (they block a new alert), Resolved/Closed ones are history.
+function Show-InRegionStatus([hashtable]$Outputs, [string]$Id, [string]$Title, [int]$Minutes = 15, [string[]]$EnvNames = @('APP_VERSION'),
+    [string]$AlertPrefix = 'app-lab-', [switch]$CheckLoad) {
     $app = if ($Outputs['aca_app_name']) { $Outputs['aca_app_name'] } else { 'orders-api' }
     Write-ScenarioBanner -Id $Id -Title $Title -Action 'verify' -Simulates 'In-region incident in East US 2 (ops agent, fix in place).' `
-        -Expected 'app-lab-* alert fired for eus2, NO dr-lab-* alert, probes and Front Door stay on East US 2.'
+        -Expected "$AlertPrefix* alert fired for eus2, NO dr-lab-* alert, probes and Front Door stay on East US 2."
+    $st = Get-ScenarioState $Id
+    $injectedAt = if ($st['injectedAt'] -and -not $st['resetAt']) { ([datetime]$st['injectedAt']).ToUniversalTime() } else { $null }
     Write-Step 'Primary orders-api'
     $show = Invoke-Az @('containerapp', 'show', '-g', $Outputs['rg_primary'], '-n', $app)
     $envs = $show['properties']['template']['containers'][0]['env']
@@ -263,28 +357,39 @@ function Show-InRegionStatus([hashtable]$Outputs, [string]$Id, [string]$Title, [
         $v = @($envs | Where-Object { $_['name'] -eq $n } | ForEach-Object { $_['value'] })
         Write-Info ("{0,-18} = {1}" -f $n, $(if ($v.Count) { $v[0] } else { '(not set)' }))
     }
-    Write-Step 'Load generator (on-prem VM)'
-    Write-Info (Get-VmLoadStatus $Outputs)
-    Write-Step "Orders API through apim-eus2 (gateway logs, last $Minutes min)"
-    $g = @(Get-OrdersGatewaySummary $Outputs 'primary' $Minutes)
+    if ($CheckLoad) { Write-Step 'Load generator (on-prem VM)'; Write-Info (Get-VmLoadStatus $Outputs) }
+    # Only count traffic since the inject, so a previous scenario's tail (e.g. S08 429s) does not show up in this table.
+    $gwMin = $Minutes
+    if ($injectedAt) { $gwMin = [Math]::Max(3, [Math]::Min($Minutes, [int][Math]::Ceiling(((Get-Date).ToUniversalTime() - $injectedAt).TotalMinutes))) }
+    Write-Step "Orders API through apim-eus2 (gateway logs, last $gwMin min)"
+    $g = @(Get-OrdersGatewaySummary $Outputs 'primary' $gwMin)
     if ($g.Count) { $g | ForEach-Object { [pscustomobject]$_ } | Format-Table OperationId, Calls, OK, E5xx, T429, P95ms -AutoSize | Out-String -Width 200 | Write-Host }
-    else { Write-Warn2 'No gateway-log rows yet (ingestion lag 2-5 min).' }
+    else { Write-Warn2 "No gateway-log rows yet (ingestion lag 2-5 min). Is the load running? Re-run with -CheckLoad to ask the VM." }
     Write-Step "ApiProbe_CL (last $Minutes min) - must stay green: this is NOT a regional outage"
     $p = @(Get-ProbeSummary $Outputs $Minutes)
     $p | ForEach-Object { [pscustomobject]$_ } | Format-Table Target, Total, Ok, Failed, ApimRegion -AutoSize | Out-String -Width 200 | Write-Host
-    Write-Step 'Fired alerts (last hour)'
-    $appAlerts = @(Get-FiredAlerts 'app-lab-')
-    $dr = @(Get-FiredAlerts 'dr-lab-')
-    if ($appAlerts.Count) { $appAlerts | Format-Table -AutoSize | Out-String -Width 200 | Write-Host; Write-Ok "$($appAlerts.Count) app-lab-* alert(s)" } else { Write-Warn2 'No app-lab-* alert yet (5 min evaluation + ingestion lag).' }
-    if ($dr.Count) { $dr | Format-Table -AutoSize | Out-String -Width 200 | Write-Host; Write-Fail "$($dr.Count) dr-lab-* alert(s) fired - this scenario should not trip DR alerts" } else { Write-Ok 'No dr-lab-* alerts (expected)' }
-    $st = Get-ScenarioState $Id
-    $since = if ($st['injectedAt'] -and -not $st['resetAt']) { ([datetime]$st['injectedAt']).ToUniversalTime() } else { (Get-Date).ToUniversalTime().AddMinutes(-[Math]::Max($Minutes, 180)) }
+    Write-Step "Alerts (last day): $AlertPrefix* and dr-lab-*"
+    $all = @(Get-LabAlerts '1d')
+    $mine = @(Get-FiredAlerts $AlertPrefix -From $all)
+    $current = @($mine | Where-Object { $_.Condition -eq 'Fired' -and $injectedAt -and ([datetime]$_.Fired).ToUniversalTime() -ge $injectedAt.AddMinutes(-1) })
+    $stale = @($mine | Where-Object { $_.Condition -eq 'Fired' -and -not ($current | Where-Object Id -eq $_.Id) })
+    if ($mine.Count) { $mine | Select-Object -First 6 | Format-Table -AutoSize | Out-String -Width 200 | Write-Host }
+    if ($current.Count) { Write-Ok "$($current[0].Name) fired at $(([datetime]$current[0].Fired).ToUniversalTime().ToString('HH:mm')) UTC for this inject (state $($current[0].State))" }
+    elseif ($stale.Count -and $injectedAt) { Write-Warn2 "$($stale[0].Name) is still Fired from BEFORE this inject: no new alert/incident until it auto-resolves (docs/TROUBLESHOOTING.md#alerts)." }
+    elseif ($injectedAt) {
+        $mins = [int]((Get-Date).ToUniversalTime() - $injectedAt).TotalMinutes
+        if ($mins -lt 15) { Write-Info "No $AlertPrefix* alert yet ($mins min since inject; expect it at ~5-12 min)." } else { Write-Warn2 "No $AlertPrefix* alert $mins min after inject - check the load and docs/TROUBLESHOOTING.md#alerts." }
+    } else { Write-Info "Scenario not injected (or reset): $(@($mine | Where-Object Condition -eq 'Fired').Count) Fired $AlertPrefix* alert(s)." }
+    $dr = @(Get-FiredAlerts 'dr-lab-' -From $all | Where-Object { $_.Condition -eq 'Fired' })
+    if ($dr.Count) { $dr | Format-Table -AutoSize | Out-String -Width 200 | Write-Host; Write-Fail "$($dr.Count) Fired dr-lab-* alert(s) - this scenario should not trip DR alerts" } else { Write-Ok 'No Fired dr-lab-* alerts (expected)' }
+    $since = if ($injectedAt) { $injectedAt } else { (Get-Date).ToUniversalTime().AddMinutes(-[Math]::Max($Minutes, 180)) }
     Write-Step "Changes made by an SRE agent in $($Outputs['rg_primary']) since $($since.ToString('HH:mm')) UTC (activity log)"
     $w = @(Get-AgentWrites $Outputs $Outputs['rg_primary'] $since)
     if ($w.Count) {
         $w | Format-Table Time, Agent, Operation, Resource -AutoSize | Out-String -Width 200 | Write-Host
         Write-Warn2 "An SRE agent changed the environment (e.g. rolled back the release): that is why the errors stopped. Check its thread for the approval; with no approval it ran unattended - run ./scripts/configure-sre-agent.ps1 to restore the ask policy."
-    } else { Write-Ok 'No agent writes - the fault is still in place until someone approves the proposed fix (or you run reset.ps1).' }
+    } elseif ($injectedAt) { Write-Ok 'No agent writes - the fault is still in place until someone approves the proposed fix (or you run reset.ps1).' }
+    else { Write-Ok 'No agent writes in this window.' }
     Test-ApprovalGate $Outputs | Out-Null
 }
 

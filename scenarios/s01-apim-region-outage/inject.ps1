@@ -25,6 +25,7 @@ if ($WhatIf) {
     else { Write-Info "WhatIf: create NSG rule $script:ChaosRuleName on $($o['apim_primary_nsg']) (Deny from $script:OnPremCidr, $script:PrimaryAgwSubnet)" }
     return
 }
+Test-AlertRearmed 'dr-lab-api-unreachable' | Out-Null
 
 if ($useChaos) {
     Start-ChaosExperiment $o['chaos_experiment_id']

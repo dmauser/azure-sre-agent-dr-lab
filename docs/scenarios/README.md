@@ -171,4 +171,46 @@ reference, production guidance and a rehearsal log.
   — it swaps DNS back, re-enables Front Door origin `agw-eus2` and scales the DR app back to 0.
 - Front Door returns traffic to a recovered origin only after the **10-minute restore delay**.
 
+## Re-running a scenario (alert re-arm)
+
+Every alert in the lab is a **stateful** Azure Monitor alert (`autoMitigate = true`). Once it fires it stays
+*Fired* until the condition has been clean for **three consecutive evaluations**, and while it is Fired the rule
+**does not raise a new alert** — so a second inject in that window produces telemetry but **no new incident** for the
+SRE Agent. Closing the alert (alert *state*) does not re-arm the rule; only the monitor *condition* returning to
+*Resolved* does.
+
+The scripts make this visible instead of silent:
+
+| Where | What it does |
+|---|---|
+| `inject.ps1` (S01, S02, S06, S07, S08, S10) and the controller's **Inject** | Re-arm check before the fault: `OK Alert rule … is armed` or `!! … is still Fired (raised N min ago) … will NOT raise a new alert`. The fault is applied either way |
+| `verify.ps1` (S06–S08, S10) and the controller's **Verify** | Classifies each alert as **current** (fired after this inject) or **stale** (fired before it). Only a current alert counts as a pass. The gateway-log window starts at the inject time (minimum 3 min), so a previous run's errors do not mask the current one |
+| `reset.ps1` (S06–S08, S10), the controller's **Reset** and `scripts/reset-lab.ps1` | Close the scenario's alerts (alert state → *Closed*) so the incident list is clean. `-KeepAlerts` skips this. S01/S02 resets leave `dr-lab-*` alerts open on purpose so the DR agent can propose failback; `reset-lab.ps1` closes them at the end |
+
+The Azure Monitor alert list is eventually consistent: a just-closed alert can still show *Acknowledged* for about a
+minute. The alert history (portal → alert → *History*) is authoritative.
+
+Re-run guidance: run `reset.ps1`, then wait until the scenario's alert shows **Resolved** (≈ 15–20 min for the 5-minute
+`app-lab-*` rules, ≈ 5–10 min for `dr-lab-api-unreachable-*`) before the next inject. To demo two scenarios
+back to back, use different ones — each scenario has its own rule.
+
+## Measured timings
+
+Rehearsal on 2026-12-16 (CLI scripts; the controller runs the same steps in parallel and matches within seconds).
+"Alert" is the time from inject until the alert fired in Azure Monitor.
+
+| Scenario | Inject | Alert | Verify | Reset | Notes |
+|---|---|---|---|---|---|
+| S01 APIM region outage | 4 s | ~4 min | 15 s | 8 s | Front Door POPs converge on Central US 5–8 min after inject; verify shows the origin per edge POP |
+| S02 Service Health | 2 s | ~1 min | — | 3 s | Reset finds the TrackingId in Log Analytics, so it also works without local state |
+| S04 DR drift | 25 s | — (daily task) | — | 23 s | |
+| S05 Full region failure | 47 s | ~1 / 4 / 8 min | 84 s | 46 s | Service health, internal unreachable and internet origin degraded fire in that order; verify waits on three timed-out internal calls |
+| S06 Bad release | 78 s | ~4.7 min | — | 87 s | Revision rollout and load start run in parallel |
+| S07 Latency | ~100 s | ~4.5 min | — | 75 s | |
+| S08 Throttling | 61 s | ~4 min | — | 41 s | |
+| S09 Zone review | — | — (chat) | ~20 s | — | |
+| S10 BadRotation | 7 s | ~3 min | 8 s | 11 s | |
+| S10 Expiring | 7 s | ~6 min | — | 9 s | Verify judges `app-lab-client-secret-expiring` only |
+| `scripts/reset-lab.ps1` | — | — | — | 185 s | All resets, failback and baseline checks; closes every open lab alert |
+
 Scenario scripts live under [`scenarios/`](../../scenarios/).

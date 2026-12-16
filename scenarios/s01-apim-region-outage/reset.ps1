@@ -18,3 +18,4 @@ if ($o['chaos_experiment_id']) { Stop-ChaosExperiment $o['chaos_experiment_id'] 
 Remove-NsgRuleIfExists $o['rg_primary'] $o['apim_primary_nsg'] $script:ChaosRuleName
 Set-ScenarioState 'S01' @{ resetAt = (Get-Date).ToUniversalTime().ToString('o') }
 Write-Ok 'S01 reset. If DNS was failed over, run ./scripts/failback.ps1.'
+Write-Info 'dr-lab-api-unreachable-* alerts are left open on purpose: the DR agent uses them to propose failback (reset-lab.ps1 closes them).'

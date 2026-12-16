@@ -22,10 +22,13 @@ $prevRevision = (Invoke-Az @('containerapp', 'show', '-g', $o['rg_primary'], '-n
 Write-Info "Before: APP_VERSION=$prevVersion, revision=$prevRevision"
 if ($WhatIf) { Write-Info "WhatIf: az containerapp update -n $app -g $($o['rg_primary']) --set-env-vars APP_VERSION=$BadVersion FAULT_ERROR_RATE=$ErrorRate"; return }
 Test-ApprovalGate $o | Out-Null
+Test-AlertRearmed 'app-lab-orders-5xx' | Out-Null
 $existing = Get-ScenarioState 'S06'
 if ($existing['previousVersion'] -and -not $existing['resetAt']) { $prevVersion = $existing['previousVersion']; $prevRevision = $existing['previousRevision'] }
 Set-ScenarioState 'S06' @{ previousVersion = $prevVersion; previousRevision = $prevRevision; badVersion = $BadVersion; injectedAt = (Get-Date).ToUniversalTime().ToString('o') }
-Invoke-Az @('containerapp', 'update', '-g', $o['rg_primary'], '-n', $app, '--set-env-vars', "APP_VERSION=$BadVersion", "FAULT_ERROR_RATE=$ErrorRate") | Out-Null
-Write-Ok "Primary orders-api now runs $BadVersion with FAULT_ERROR_RATE=$ErrorRate (new revision)"
+# Start the revision update without waiting and start the load meanwhile (two ~30-60 s operations in parallel).
+$updatingFrom = Start-AcaEnvUpdate $o $app @("APP_VERSION=$BadVersion", "FAULT_ERROR_RATE=$ErrorRate")
 if (-not $NoLoad) { Start-VmLoad $o -Minutes $LoadMinutes }
+if ($updatingFrom) { Wait-AcaRevisionReady $o['rg_primary'] $app $updatingFrom | Out-Null }
+Write-Ok "Primary orders-api now runs $BadVersion with FAULT_ERROR_RATE=$ErrorRate (new revision)"
 Write-Info 'Expect app-lab-orders-5xx-eus2 in ~5-12 min (gateway-log ingestion + 5 min evaluation). Then watch sre-ops-eus2.'

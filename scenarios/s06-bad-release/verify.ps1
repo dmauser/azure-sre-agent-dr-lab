@@ -5,10 +5,10 @@
   proves the DR side stayed quiet (no dr-lab-* alerts, probes green).
 #>
 [CmdletBinding()]
-param([int]$Minutes = 15)
+param([int]$Minutes = 15, [switch]$CheckLoad)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\..\_common\common.ps1"
 $o = Get-LabOutputs
-Show-InRegionStatus -Outputs $o -Id 'S06' -Title 'Bad release (East US 2)' -Minutes $Minutes -EnvNames @('APP_VERSION', 'FAULT_ERROR_RATE')
+Show-InRegionStatus -Outputs $o -Id 'S06' -Title 'Bad release (East US 2)' -Minutes $Minutes -EnvNames @('APP_VERSION', 'FAULT_ERROR_RATE') -AlertPrefix 'app-lab-orders-5xx' -CheckLoad:$CheckLoad

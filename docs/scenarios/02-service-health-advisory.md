@@ -191,5 +191,6 @@ Variation: run S02 **and then** S01 — the agent should upgrade its classificat
 | Date (UTC) | Result | Notes |
 |---|---|---|
 | 2026-12-15 00:15 | ✅ Pass | `dr-lab-service-health-eastus2` fired within 2 min. Agent classified it "prepare DR, no DNS change" and proposed DR min replicas 1 as an optional warm-up (left pending; not approved). The alert auto-resolved after `reset.ps1`. Found two gaps, both now fixed: App Gateway backend health needed the custom diagnostics role, and the TLS check now uses `az apim show` because the agent's tool blocks `az keyvault`. |
+| 2026-12-16 05:59 | ✅ Pass | Inject 2 s; `dr-lab-service-health-eastus2` fired ~1 min later. The re-arm check now runs before the row is sent. Reset was tested **without local state**: it found TrackingId `746-NVI` in `SimulatedServiceHealth_CL` and sent the Resolved row in 3 s. |
 
 [← 01](01-apim-region-outage.md) · [Index](README.md) · [03 →](03-major-incident-p1.md)

@@ -34,9 +34,28 @@ if ($o['frontdoor_endpoint_hostname']) {
     Write-Step 'Internet path'
     & (Join-Path $PSScriptRoot '..\..\scripts\call-api.ps1') -Path internet -Count 3 -IntervalSeconds 2
     Write-Info 'Expected: x-apim-region = Central US once Front Door marks agw-eus2 unhealthy.'
+    Write-Info 'Front Door keeps origin health per edge POP: a POP can still return 502 (Application Gateway) for 5-8 min after inject while others have moved.'
+
+    Write-Step 'Front Door origin per edge POP (FrontDoorAccessLog, last 5 min)'
+    $q = @'
+AzureDiagnostics
+| where TimeGenerated > ago(5m) and Category == "FrontDoorAccessLog"
+| extend Origin = case(originName_s has "eus2", "agw-eus2", originName_s has "cus", "agw-cus", "-")
+| summarize Requests = count(), Errors5xx = countif(toint(httpStatusCode_s) >= 500), LastSeen = max(TimeGenerated) by Pop = pop_s, Origin
+| order by Pop asc, Origin asc
+'@
+    $pops = @()
+    try { $pops = @(Invoke-LawQuery -WorkspaceId $o['law_customer_id'] -Query $q) } catch { Write-Warn2 "FrontDoorAccessLog query failed: $($_.Exception.Message)" }
+    if ($pops.Count) {
+        $pops | ForEach-Object { [pscustomobject]@{ Pop = $_['Pop']; Origin = $_['Origin']; Requests = $_['Requests']; Errors5xx = $_['Errors5xx']; LastSeen = Format-LabUtc $_['LastSeen'] } } |
+            Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+        $onPrimary = @($pops | Where-Object { $_['Origin'] -eq 'agw-eus2' } | ForEach-Object { $_['Pop'] } | Sort-Object -Unique)
+        if ($onPrimary.Count) { Write-Info "POP(s) still sending some traffic to agw-eus2 in this window: $($onPrimary -join ', ') (converging; re-run in a few minutes)." }
+        else { Write-Ok 'Every edge POP in the window is served by agw-cus (Central US).' }
+    } else { Write-Info 'No Front Door access logs in the last 5 min (ingestion lag 2-5 min).' }
 }
 
 Write-Step 'Fired alerts (last hour)'
 $alerts = @(Get-FiredAlerts)
-if ($alerts.Count) { $alerts | Format-Table -AutoSize | Out-String -Width 200 | Write-Host; Write-Ok "$($alerts.Count) dr-lab-* alert(s) fired" }
+if ($alerts.Count) { $alerts | Format-Table -AutoSize | Out-String -Width 200 | Write-Host; Write-Ok "$($alerts.Count) dr-lab-* alert(s) in the last hour, $(@($alerts | Where-Object Condition -eq 'Fired').Count) still Fired" }
 else { Write-Warn2 'No dr-lab-* alert fired yet (evaluation every 5 min).' }

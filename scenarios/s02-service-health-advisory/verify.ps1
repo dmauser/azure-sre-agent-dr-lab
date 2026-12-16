@@ -30,5 +30,5 @@ if ($rows.Count) {
 
 Write-Step 'Fired alerts (last hour)'
 $alerts = @(Get-FiredAlerts)
-if ($alerts.Count) { $alerts | Format-Table -AutoSize | Out-String -Width 200 | Write-Host; Write-Ok "$($alerts.Count) dr-lab-* alert(s) fired" }
+if ($alerts.Count) { $alerts | Format-Table -AutoSize | Out-String -Width 200 | Write-Host; Write-Ok "$($alerts.Count) dr-lab-* alert(s) in the last hour, $(@($alerts | Where-Object Condition -eq 'Fired').Count) still Fired" }
 else { Write-Warn2 'No dr-lab-* alert fired yet.' }

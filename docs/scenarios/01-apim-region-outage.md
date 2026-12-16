@@ -205,6 +205,8 @@ Failback criteria: primary healthy 15 min, deny rule gone, then ask me for the f
 | Front Door | `agw-eus2` `Disabled`, `agw-cus` healthy |
 | Alerts | `dr-lab-api-unreachable-internal` resolves |
 
+Before the failover, `verify.ps1` also prints **Front Door origin per edge POP** (`FrontDoorAccessLog`, last 5 min). Each POP keeps its own origin health, so a few POPs can still send traffic to `agw-eus2` (502 from the Application Gateway) for 5–8 minutes after the inject while the rest serve Central US — the table shows which ones are still converging.
+
 ---
 
 ## How to reset
@@ -259,5 +261,11 @@ Primary has been healthy for 15 minutes. Propose the failback plan.
 - Agent explicitly states the internet path failed over automatically and needs no action.
 - Runbook proposed with exact commands, rollback and one approval per write; smoke test precedes the DNS swap.
 - Internal path served from Central US within ~3 minutes of the first approval; no DNS record deleted.
+
+## Rehearsal log
+
+| Date (UTC) | Result | Notes |
+|---|---|---|
+| 2026-12-16 06:08 | ✅ Pass | Inject 4 s (Chaos Studio). The new re-arm check reported the rule armed. `dr-lab-api-unreachable-internal` (Sev1) fired 06:12 (~4 min) and `sre-dr-cus` acknowledged it. `dr-lab-internet-origin-degraded` (metric) followed at 06:20. Internal and client-app probes failed; the in-Azure internet probe stayed `200` from Central US. From a workstation the DFW edge POP kept returning `502` (Application Gateway) until ~06:16, 8 min after inject, while DM and PHX had already moved — `verify.ps1` now shows the origin per POP so this is visible. Verify 15 s, reset 8 s. |
 
 [Index](README.md) · [02 →](02-service-health-advisory.md)

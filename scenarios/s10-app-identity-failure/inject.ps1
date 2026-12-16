@@ -26,7 +26,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\..\_common\common.ps1"
-$o = Get-LabOutputs -Refresh
+$o = Get-LabOutputs -Require key_vault_name, client_app_id, client_secret_kv_name
 $kv = Get-RequiredOutput $o 'key_vault_name'
 $name = Get-ClientSecretName $o
 $appId = Get-RequiredOutput $o 'client_app_id'
@@ -46,6 +46,7 @@ $versions = @(Get-ClientSecretVersions $o)
 $good = @($versions | Where-Object { -not $_.Injected -and $_.Enabled } | Select-Object -First 1)
 if (-not $good.Count) { throw "No good (untagged) version of $name in $kv - run reset.ps1 (or terraform apply) first." }
 $st = @{ mode = $Mode; goodVersion = $good[0].Version; injectedAt = (Get-Date).ToUniversalTime().ToString('o') }
+if (-not $WhatIf) { Test-AlertRearmed $(if ($Mode -eq 'Expiring') { 'app-lab-client-secret-expiring' } else { 'app-lab-client-auth-failures' }) | Out-Null }
 
 switch ($Mode) {
     'BadRotation' {

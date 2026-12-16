@@ -80,7 +80,9 @@ and peering state.
 ### Front Door returns 502 from some locations only during S01
 
 Each Front Door POP probes origins independently. Until a POP has collected enough failed probes it keeps routing to
-`agw-eus2` and returns 502, while other POPs already serve Central US. Wait a few minutes; compare `x-azure-ref` values.
+`agw-eus2` and returns 502 (body: `Microsoft-Azure-Application-Gateway/v2`), while other POPs already serve Central US.
+In rehearsal the last POP converged 5–8 min after inject. `./scenarios/s01-apim-region-outage/verify.ps1` prints the
+origin each edge POP used in the last 5 min (`FrontDoorAccessLog`), so you can see which POPs are still converging.
 
 ## Internet path (Front Door → App Gateway → APIM)
 
@@ -173,7 +175,8 @@ The SRE Agent incident list (and the portal *Alert status* column) shows *Acknow
 | Alert state | New → Acknowledged → Closed | People and tools. The SRE Agent sets *Acknowledged* when it takes the incident. Nothing sets *Closed* automatically, including auto-resolve |
 
 Fix: run the scenario's `reset.ps1` (S06, S07, S08 and S10 close their own `app-lab-*` alerts; `-KeepAlerts` skips
-this), or close it by hand:
+this; the controller's **Reset** does the same; `./scripts/reset-lab.ps1` closes every lab alert at the end), or close
+it by hand:
 
 ```powershell
 # Portal: Monitor > Alerts > select the alert > Change state > Closed
@@ -184,6 +187,28 @@ az rest --method post --url "https://management.azure.com/subscriptions/$sub/pro
 
 Closing does not change the monitor condition. A stateful alert does not fire again until its condition has
 resolved, so wait for *Resolved* before re-running the same scenario.
+
+The alert list is eventually consistent: right after a close it can show *Acknowledged* for about a minute. The
+alert's *History* tab is authoritative. The controller closes alerts with its own identity, which holds
+`Microsoft.AlertsManagement/alerts/read` and `…/changestate/action` on the Log Analytics workspace (log search alerts
+are scoped to it) through the `controller_actions` role in `controller.tf`.
+
+### Re-ran a scenario, telemetry shows the fault, but no new alert or incident
+
+The scenario's alert from the previous run is still **Fired** (monitor condition). A stateful rule raises nothing new
+until that alert resolves, so the SRE Agent sees no new incident and `verify.ps1` may show only the older alert. The
+inject now says so up front:
+
+```text
+!!  app-lab-orders-5xx-eus2 is still Fired (raised 9 min ago, state Acknowledged). Azure Monitor will NOT raise a new alert
+!!    for this inject until it auto-resolves (~15-20 min after the errors stopped). ...
+```
+
+and `verify.ps1` labels that alert **stale** (fired before the current inject) and does not count it as a pass.
+
+Fix: reset, wait until the alert shows *Resolved* (≈ 15–20 min for `app-lab-*`, ≈ 5–10 min for
+`dr-lab-api-unreachable-*`), then inject again. See
+[scenarios → Re-running a scenario](scenarios/README.md#re-running-a-scenario-alert-re-arm).
 
 ### Diagnostic log tables are empty
 

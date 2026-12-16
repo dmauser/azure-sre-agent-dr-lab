@@ -297,6 +297,14 @@ export async function readAlerts(prefix = config.drAlertPrefix): Promise<AlertIt
     .sort((a, b) => b.firedAt.localeCompare(a.firedAt));
 }
 
+/**
+ * Closes an alert (workflow state). This does NOT re-arm a stateful rule: it raises a new alert only
+ * after monitorCondition goes back to Resolved (three clean evaluations, ~15-20 min).
+ */
+export async function closeAlert(id: string): Promise<void> {
+  await arm('POST', `${id}/changestate?api-version=${v.alerts}&newState=Closed`);
+}
+
 /** Azure Monitor workbooks in the global resource group: used for the "Workbook" link when WORKBOOK_URL is not set. */
 export async function findWorkbookUrl(): Promise<string | undefined> {
   const list = await armList<{ id: string; properties?: { displayName?: string } }>(

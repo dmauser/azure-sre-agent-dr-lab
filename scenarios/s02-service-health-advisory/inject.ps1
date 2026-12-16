@@ -27,6 +27,7 @@ $title = 'Service degradation - API Management - East US 2'
 $description = 'Starting at {0:u} customers using API Management, Container Apps and Virtual Network in East US 2 may experience intermittent failures or timeouts reaching their resources. Engineers are investigating. (SIMULATED for the Contoso DR lab)' -f (Get-Date).ToUniversalTime()
 
 if ($WhatIf) { Write-Info "WhatIf: ingest Active row TrackingId=$trackingId title='$title'"; return }
+Test-AlertRearmed 'dr-lab-service-health' | Out-Null
 Send-SimulatedServiceHealth -Outputs $o -TrackingId $trackingId -Status 'Active' -Title $title -Description $description
 Set-ScenarioState 'S02' @{ trackingId = $trackingId; status = 'Active'; injectedAt = (Get-Date).ToUniversalTime().ToString('o') }
 Write-Ok "Service Health row sent (TrackingId $trackingId). Rows appear in ~2-5 min; then run verify.ps1."

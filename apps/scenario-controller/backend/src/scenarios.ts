@@ -16,6 +16,7 @@ import { log } from './logger.js';
 import {
   addDenyRule,
   cancelChaos,
+  closeAlert,
   readApp,
   readAlerts,
   readChaos,
@@ -105,6 +106,7 @@ const STALE_VERSION = '0.9.0-stale';
 // ------------------------------------------------------------------ building blocks
 
 async function s01Inject(say: Logger): Promise<boolean> {
+  await checkRearmed(say, `${config.drAlertPrefix}api-unreachable-`);
   if (config.chaosExperimentId) {
     const chaos = await readChaos();
     if (chaos?.active) say('warn', `Chaos experiment already ${chaos.status}`);
@@ -139,6 +141,7 @@ async function s01Reset(say: Logger): Promise<boolean> {
 }
 
 async function s02Inject(say: Logger): Promise<boolean> {
+  await checkRearmed(say, `${config.drAlertPrefix}service-health-`);
   const trackingId = newTrackingId();
   await sendServiceHealth(trackingId, 'Active');
   say('ok', `Simulated Service Health incident ${trackingId} (Active) sent to SimulatedServiceHealth_CL`);
@@ -228,6 +231,63 @@ const BASELINE_VERSION = '1.0.0';
 const appAlert = (kind: AlertKind) => ruleName(kind, 'primary');
 const LOAD_MINUTES = 30;
 
+/**
+ * Stateful alert rules raise ONE alert and stay Fired until three clean evaluations (~15-20 min after the fault
+ * is gone). A re-inject inside that window raises no new alert, so the agent gets no new incident. The controller
+ * remembers when each rule's scenario was injected (in memory: lost on restart) to tell this inject's alert from a stale one.
+ */
+const injectedAt = new Map<string, number>();
+const sameRule = (a: { name: string; rule?: string }, rule: string) =>
+  a.name.toLowerCase() === rule.toLowerCase() || (a.rule ?? '').toLowerCase() === rule.toLowerCase();
+
+/** Records the inject time and warns when the rule is still Fired from an earlier run (no new incident until it resolves).
+ *  `rule` is an exact rule name, or a prefix ending in '-' (e.g. 'dr-lab-api-unreachable-' covers every probe target). */
+async function checkRearmed(say: Logger, rule: string): Promise<void> {
+  injectedAt.set(rule.toLowerCase(), Date.now());
+  const prefix = rule.toLowerCase().startsWith(config.drAlertPrefix.toLowerCase()) ? config.drAlertPrefix : config.appAlertPrefix;
+  const matches = (a: { name: string; rule?: string }) => (rule.endsWith('-') ? a.name.toLowerCase().startsWith(rule.toLowerCase()) : sameRule(a, rule));
+  try {
+    const stale = (await readAlerts(prefix)).find((a) => a.condition === 'Fired' && matches(a));
+    if (stale)
+      say(
+        'warn',
+        `${stale.name} is still Fired from ${stale.firedAt} (${stale.state}): the rule raises NO new alert, so the agent gets no new incident, until it auto-resolves (~15-20 min after the previous fault ended). Reset, wait for Resolved, then inject again.`,
+      );
+    else say('ok', `${rule} is armed (no Fired alert): this inject raises a new alert and incident`);
+  } catch (error) {
+    say('warn', `Could not read alerts: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** Splits Fired alerts of `rule` into the one raised by the current inject and stale ones (fired more than 1 min before it). */
+function classifyFired<T extends { name: string; rule?: string; condition: string; firedAt: string }>(alerts: T[], rule: string): { current?: T; stale?: T; since?: number } {
+  const since = injectedAt.get(rule.toLowerCase());
+  const fired = alerts.filter((a) => a.condition === 'Fired' && sameRule(a, rule));
+  if (since === undefined) return { current: fired[0] };
+  return { current: fired.find((a) => Date.parse(a.firedAt) >= since - 60_000), stale: fired.find((a) => Date.parse(a.firedAt) < since - 60_000), since };
+}
+
+/** Closes the scenario's open alerts so the agent's incident does not linger as Acknowledged after the fix. */
+async function closeScenarioAlerts(say: Logger, rules: string[]): Promise<void> {
+  for (const r of rules) injectedAt.delete(r.toLowerCase());
+  try {
+    const open = (await readAlerts(config.appAlertPrefix)).filter((a) => a.state !== 'Closed' && rules.some((r) => sameRule(a, r)));
+    if (!open.length) say('ok', `No open ${rules.join(' / ')} alert to close`);
+    for (const a of open) {
+      try {
+        await closeAlert(a.id);
+        say('ok', `Closed alert ${a.name} (was ${a.state}; condition ${a.condition})`);
+      } catch (error) {
+        say('warn', `Could not close ${a.name}: ${error instanceof Error ? error.message : String(error)} (close it in Monitor > Alerts)`);
+      }
+    }
+    if (open.some((a) => a.condition === 'Fired'))
+      say('info', 'Closed is a workflow state: the rule re-arms only when the condition auto-resolves (~15-20 min). Wait for that before the next inject.');
+  } catch (error) {
+    say('warn', `Could not read alerts: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 export const ZONE_REVIEW_PROMPT =
   'Review the zone resilience of the primary region (East US 2) for the orders API path: Application Gateway, its public IP, the Container Apps environment, API Management and the on-prem probe VM. For each, tell me whether it survives the loss of one availability zone, what it would cost to fix, and whether any fix needs recreation.';
 
@@ -289,10 +349,18 @@ async function verifyInRegion(say: Logger, snap: Snapshot | undefined, expectedA
   const [appAlerts, drAlerts] = await Promise.all([readAlerts(config.appAlertPrefix), readAlerts(config.drAlertPrefix)]);
   const firedApp = appAlerts.filter((a) => a.condition === 'Fired');
   for (const a of firedApp) say('info', `Fired: ${a.name} (${a.severity}, ${a.state}) at ${a.firedAt}`);
-  const expected = firedApp.find((a) => a.name.toLowerCase() === expectedAlert.toLowerCase());
+  const { current: expected, stale, since } = classifyFired(appAlerts, expectedAlert);
+  if (since === undefined && expected) say('info', 'Inject time unknown (not injected from this controller instance): accepting any Fired alert.');
   const firedDr = drAlerts.filter((a) => a.condition === 'Fired');
   const r = [
-    check(say, Boolean(expected), `${expectedAlert} fired at ${expected?.firedAt}`, `${expectedAlert} not fired yet (log alerts evaluate every 5 min; allow ~5-12 min of load)`),
+    check(
+      say,
+      Boolean(expected),
+      `${expectedAlert} fired at ${expected?.firedAt}`,
+      stale
+        ? `${expectedAlert} is still Fired from ${stale.firedAt}, BEFORE this inject: no new alert/incident until it auto-resolves (~15-20 min). Reset, wait, inject again.`
+        : `${expectedAlert} not fired yet (log alerts evaluate every 5 min; allow ~5-12 min of load)`,
+    ),
     check(say, firedDr.length === 0, 'No dr-lab-* alert fired (not a regional incident)', `dr-lab-* alerts fired: ${firedDr.map((a) => a.name).join(', ')}`),
     check(say, snap?.dns.target === 'primary', 'DNS still on East US 2 (no failover)', `DNS target ${snap?.dns.target ?? 'unknown'}`),
   ];
@@ -307,9 +375,10 @@ function sayRollout(say: Logger, what: string, r: { state: string; latestRevisio
 async function s06Inject(say: Logger): Promise<boolean> {
   const { env, latestRevision } = await readAppEnv(config.rgPrimary);
   say('info', `Before: APP_VERSION=${env.APP_VERSION ?? '(unset)'}, revision ${latestRevision} (reset rolls back to the last clean revision's version)`);
-  const r = await setAppEnv(config.rgPrimary, { APP_VERSION: BAD_VERSION, FAULT_ERROR_RATE: '0.4' });
+  await checkRearmed(say, appAlert('5xx'));
+  // The revision rollout (~30-90 s) and the VM run-command (~30-60 s) are independent: run them together.
+  const [r] = await Promise.all([setAppEnv(config.rgPrimary, { APP_VERSION: BAD_VERSION, FAULT_ERROR_RATE: '0.4' }), startLoad(say)]);
   sayRollout(say, `Primary ${config.appName}: APP_VERSION=${BAD_VERSION}, FAULT_ERROR_RATE=0.4 (~40% of GET /orders/{id} → 500)`, r);
-  await startLoad(say);
   say('info', `Expect ${appAlert('5xx')} in ~5-12 min (gateway-log ingestion + 5 min evaluation).`);
   return true;
 }
@@ -342,22 +411,22 @@ async function resetPrimaryApp(say: Logger, restoreVersion: boolean): Promise<vo
 }
 
 async function s06Reset(say: Logger): Promise<boolean> {
-  await resetPrimaryApp(say, true);
-  await stopLoad(say);
+  await Promise.all([resetPrimaryApp(say, true), stopLoad(say)]);
+  await closeScenarioAlerts(say, [appAlert('5xx')]);
   return true;
 }
 
 async function s07Inject(say: Logger): Promise<boolean> {
-  const r = await setAppEnv(config.rgPrimary, { FAULT_LATENCY_MS: '2000' });
+  await checkRearmed(say, appAlert('latency'));
+  const [r] = await Promise.all([setAppEnv(config.rgPrimary, { FAULT_LATENCY_MS: '2000' }), startLoad(say)]);
   sayRollout(say, `Primary ${config.appName}: FAULT_LATENCY_MS=2000 (/orders and /orders/{id} slow, /healthz unaffected)`, r);
-  await startLoad(say);
   say('info', `Expect ${appAlert('latency')} in ~5-12 min.`);
   return true;
 }
 
 async function s07Reset(say: Logger): Promise<boolean> {
-  await resetPrimaryApp(say, false);
-  await stopLoad(say);
+  await Promise.all([resetPrimaryApp(say, false), stopLoad(say)]);
+  await closeScenarioAlerts(say, [appAlert('latency')]);
   return true;
 }
 
@@ -366,21 +435,26 @@ const opLabel = () => `${config.apimPrimary}/${config.apimApiId}/${config.apimTh
 async function s08Inject(say: Logger): Promise<boolean> {
   const existing = await readOperationPolicy();
   if (existing && !isThrottlePolicy(existing)) say('warn', `${opLabel()} already had an operation policy - it is replaced now and reset deletes it (baseline = no operation policy)`);
-  await putOperationPolicy(THROTTLE_POLICY);
-  say('ok', `Operation policy on ${opLabel()}: rate-limit-by-key calls=5 / 60 s per client IP (callers get 429)`);
-  await startLoad(say);
+  await checkRearmed(say, appAlert('throttled'));
+  await Promise.all([
+    putOperationPolicy(THROTTLE_POLICY).then(() => say('ok', `Operation policy on ${opLabel()}: rate-limit-by-key calls=5 / 60 s per client IP (callers get 429)`)),
+    startLoad(say),
+  ]);
   say('info', `Expect ${appAlert('throttled')} in ~5-12 min.`);
   return true;
 }
 
 async function s08Reset(say: Logger): Promise<boolean> {
-  const current = await readOperationPolicy();
-  if (current !== undefined) {
-    if (!isThrottlePolicy(current)) say('info', `Operation policy on ${opLabel()} is not the injected one (edited by an agent or a human?) - removing it anyway`);
-    await deleteOperationPolicy();
-    say('ok', `Operation policy removed from ${opLabel()} (API-level policy applies again)`);
-  } else say('ok', `No operation policy on ${opLabel()} (already clean)`);
-  await stopLoad(say);
+  const removePolicy = async () => {
+    const current = await readOperationPolicy();
+    if (current !== undefined) {
+      if (!isThrottlePolicy(current)) say('info', `Operation policy on ${opLabel()} is not the injected one (edited by an agent or a human?) - removing it anyway`);
+      await deleteOperationPolicy();
+      say('ok', `Operation policy removed from ${opLabel()} (API-level policy applies again)`);
+    } else say('ok', `No operation policy on ${opLabel()} (already clean)`);
+  };
+  await Promise.all([removePolicy(), stopLoad(say)]);
+  await closeScenarioAlerts(say, [appAlert('throttled')]);
   return true;
 }
 
@@ -431,6 +505,7 @@ async function showClientProbe(say: Logger, minutes = 15): Promise<void> {
 
 async function s10Inject(say: Logger, mode: S10Mode): Promise<boolean> {
   say('info', `Mode ${mode}. ${S10_MODE_INFO.find((m) => m.id === mode)?.description ?? ''}`);
+  await checkRearmed(say, clientAlert(mode === 'Expiring' ? 'client-secret-expiring' : 'client-auth-failures'));
   const r = await injectSecret(mode);
   say('info', `Last good version: ${r.good.version} (expires ${r.good.expires ?? 'never'})`);
   if (mode === 'BadRotation') {
@@ -457,6 +532,7 @@ async function s10Reset(say: Logger): Promise<boolean> {
     say('warn', `Client-app probe unavailable: ${error instanceof Error ? error.message : String(error)}`);
   }
   say('info', 'The client-app probe reads the newest version on every run; expect AuthStage=ok within ~2 minutes and the app-lab-client-* alerts to resolve.');
+  await closeScenarioAlerts(say, IDENTITY_KINDS.map((k) => clientAlert(k)));
   return true;
 }
 
@@ -472,11 +548,23 @@ async function s10Verify(say: Logger, snap: Snapshot | undefined): Promise<boole
     `Managed-identity probes: internal ${internal?.status ?? 'n/a'}, internet ${internet?.status ?? 'n/a'} (should stay green during S10)`,
   );
   const [appAlerts, drAlerts] = await Promise.all([readAlerts(config.appAlertPrefix), readAlerts(config.drAlertPrefix)]);
-  const firedClient = appAlerts.filter((a) => a.condition === 'Fired' && IDENTITY_KINDS.some((k) => a.name.toLowerCase() === clientAlert(k).toLowerCase()));
+  const firedClient = appAlerts.filter((a) => a.condition === 'Fired' && IDENTITY_KINDS.some((k) => sameRule(a, clientAlert(k))));
   for (const a of firedClient) say('info', `Fired: ${a.name} (${a.severity}, ${a.state}) at ${a.firedAt}`);
+  // Judge only the rule this inject trips (Expiring -> secret-expiring, else auth-failures); if the inject time is unknown, any.
+  const injectedKinds = IDENTITY_KINDS.filter((k) => injectedAt.has(clientAlert(k).toLowerCase()));
+  const split = (injectedKinds.length ? injectedKinds : IDENTITY_KINDS).map((k) => classifyFired(appAlerts, clientAlert(k)));
+  const current = split.filter((s) => s.current).map((s) => s.current!);
+  const stale = split.find((s) => !s.current && s.stale)?.stale;
   const firedDr = drAlerts.filter((a) => a.condition === 'Fired');
   const r = [
-    check(say, firedClient.length > 0, `${firedClient.length} app-lab-client-* alert(s) fired`, 'No app-lab-client-* alert yet (evaluation window + ingestion lag: ~3-6 min for auth failures, ~5-15 min for expiry)'),
+    check(
+      say,
+      current.length > 0,
+      `${current.map((a) => a.name).join(', ')} fired for this inject`,
+      stale
+        ? `${stale.name} is still Fired from ${stale.firedAt}, BEFORE this inject: no new alert/incident until it auto-resolves (~15-20 min)`
+        : 'No app-lab-client-* alert yet (evaluation window + ingestion lag: ~3-6 min for auth failures, ~5-15 min for expiry)',
+    ),
     check(say, firedDr.length === 0, 'No dr-lab-* alert fired (expected: failing over would not fix identity)', `dr-lab-* alerts fired: ${firedDr.map((a) => a.name).join(', ')} - an identity failure must NOT trip DR alerts`),
     check(say, snap?.dns.target === 'primary', 'DNS still on East US 2 (no failover)', `DNS target ${snap?.dns.target ?? 'unknown'}`),
   ];
@@ -562,6 +650,7 @@ export const scenarios: ScenarioDef[] = [
     expected: 'Front Door shifts internet traffic automatically; the agent fails internal clients over.',
     severity: 'major',
     inject: async (say) => {
+      await checkRearmed(say, `${config.drAlertPrefix}internet-origin-degraded`);
       const peerings = await setPeeringAccess(false);
       say('ok', `Peering access disabled: ${peerings.join(', ') || 'none found'}`);
       const added = await addDenyRule(

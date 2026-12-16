@@ -15,7 +15,7 @@ param([switch]$KeepAlerts, [switch]$WhatIf)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\..\_common\common.ps1"
-$o = Get-LabOutputs -Refresh
+$o = Get-LabOutputs -Require key_vault_name, client_app_id, client_secret_kv_name
 $kv = Get-RequiredOutput $o 'key_vault_name'
 $name = Get-ClientSecretName $o
 $appId = Get-RequiredOutput $o 'client_app_id'

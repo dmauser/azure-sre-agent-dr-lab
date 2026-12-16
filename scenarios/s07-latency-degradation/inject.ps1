@@ -18,8 +18,10 @@ Write-ScenarioBanner -Id 'S07' -Title 'Latency degradation (East US 2)' -Action 
 
 if ($WhatIf) { Write-Info "WhatIf: az containerapp update -n $app -g $($o['rg_primary']) --set-env-vars FAULT_LATENCY_MS=$LatencyMs"; return }
 Test-ApprovalGate $o | Out-Null
+Test-AlertRearmed 'app-lab-orders-latency' | Out-Null
 Set-ScenarioState 'S07' @{ latencyMs = $LatencyMs; previousVersion = (Get-AcaEnvValue $o['rg_primary'] $app 'APP_VERSION'); injectedAt = (Get-Date).ToUniversalTime().ToString('o') }
-Invoke-Az @('containerapp', 'update', '-g', $o['rg_primary'], '-n', $app, '--set-env-vars', "FAULT_LATENCY_MS=$LatencyMs") | Out-Null
-Write-Ok "Primary orders-api: FAULT_LATENCY_MS=$LatencyMs (new revision)"
+$prevRev = Start-AcaEnvUpdate $o $app @("FAULT_LATENCY_MS=$LatencyMs")
 if (-not $NoLoad) { Start-VmLoad $o -Minutes $LoadMinutes }
+if ($prevRev) { Wait-AcaRevisionReady $o['rg_primary'] $app $prevRev | Out-Null }
+Write-Ok "Primary orders-api: FAULT_LATENCY_MS=$LatencyMs (new revision)"
 Write-Info 'Expect app-lab-orders-latency-eus2 in ~5-12 min. Escalation variant: run s01 inject while this is active (see docs).'

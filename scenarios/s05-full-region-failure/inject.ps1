@@ -32,6 +32,7 @@ if ($WhatIf) {
 }
 
 Write-Step '1. Cut on-prem <-> East US 2 peerings'
+Test-AlertRearmed 'dr-lab-internet-origin-degraded' | Out-Null
 Set-PeeringAccess $o $false
 
 Write-Step '2. Block Front Door -> primary App Gateway'

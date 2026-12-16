@@ -50,6 +50,9 @@ locals {
       primary_env  = azurerm_container_app_environment.region["primary"].id
       apim_primary = azurerm_api_management.region["primary"].id
       onprem_vm    = azurerm_linux_virtual_machine.onprem.id
+      # Resets close the scenario's alerts (alerts/changestate): log-search alerts live on the workspace;
+      # container-app metric alerts and Front Door alerts are covered by primary_app / dr_app / afd_profile.
+      law = azurerm_log_analytics_workspace.lab.id
     },
     var.deploy_internet_ingress ? {
       afd_profile = azurerm_cdn_frontdoor_profile.lab[0].id
@@ -209,7 +212,7 @@ resource "azurerm_role_definition" "controller_actions" {
   count       = local.controller_enabled ? 1 : 0
   name        = "${var.prefix}-scenario-controller-${local.s}"
   scope       = azurerm_resource_group.global.id
-  description = "DR lab Scenario Controller: start/cancel the Chaos experiment, fault NSG rules, on-prem peering, DNS A record, Front Door origins, DR orders-api scale/image, primary orders-api env faults, primary APIM operation policies and on-prem VM run-command (load generator)."
+  description = "DR lab Scenario Controller: start/cancel the Chaos experiment, fault NSG rules, on-prem peering, DNS A record, Front Door origins, DR orders-api scale/image, primary orders-api env faults, primary APIM operation policies, on-prem VM run-command (load generator) and closing the lab alerts on reset."
 
   permissions {
     actions = [
@@ -243,6 +246,8 @@ resource "azurerm_role_definition" "controller_actions" {
       "Microsoft.ApiManagement/service/apis/operations/policies/delete",
       "Microsoft.Compute/virtualMachines/read",
       "Microsoft.Compute/virtualMachines/runCommand/action",
+      "Microsoft.AlertsManagement/alerts/read",
+      "Microsoft.AlertsManagement/alerts/changestate/action",
     ]
   }
 
