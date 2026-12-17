@@ -98,6 +98,22 @@ export async function readProbeTelemetry(): Promise<ProbeTelemetry> {
   return { series, last: lastMap };
 }
 
+/**
+ * Newest known-good primary APP_VERSION seen by the managed-identity probes in the last hour: fallback parity
+ * evidence when the primary ARM control plane is unreachable. Never a default - undefined when there is none.
+ */
+export async function primaryVersionEvidence(): Promise<{ version: string; at: string } | undefined> {
+  const rows = await kql<{ AppVersion: string; TimeGenerated: string }>(
+    `ApiProbe_CL
+| where TimeGenerated > ago(60m)
+| where Target in (${MI_TARGETS}) and Status == 200 and ApimRegion == 'East US 2' and BackendRegion == 'eastus2' and isnotempty(AppVersion)
+| summarize arg_max(TimeGenerated, AppVersion)`,
+    'PT1H',
+  );
+  const r = rows[0];
+  return r?.AppVersion ? { version: r.AppVersion, at: r.TimeGenerated } : undefined;
+}
+
 /** TrackingIds of simulated Service Health incidents whose latest row is still Active (last 24h). */
 export async function activeServiceHealth(): Promise<{ trackingId: string; region: string; at: string; title: string }[]> {
   const rows = await kql<{ TrackingId: string; Status: string; Region: string; TimeGenerated: string; Title: string }>(

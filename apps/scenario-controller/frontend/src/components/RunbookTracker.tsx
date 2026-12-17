@@ -8,6 +8,7 @@
 import { useEffect, useState } from 'react';
 import type { Runbook, RunbookStep, SreThread } from '../types';
 import { cx, fmtDuration, fmtTime, secondsSince } from '../util';
+import { ConfirmDialog } from './ConfirmDialog';
 
 const PHASE_LABEL: Record<Runbook['phase'], string> = {
   normal: 'Normal operations',
@@ -22,13 +23,18 @@ export function RunbookTracker({
   generatedAt,
   threads,
   sreLink,
+  onResetClocks,
 }: {
   runbook: Runbook;
   generatedAt: string;
   threads: SreThread[];
   sreLink: string;
+  onResetClocks?: () => Promise<void>;
 }) {
   const [now, setNow] = useState(Date.now());
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const canReset = runbook.phase === 'normal' || runbook.phase === 'restored';
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
@@ -53,13 +59,50 @@ export function RunbookTracker({
           <h2>Runbook progress</h2>
           <p className="muted small">Derived live from activity log, DNS, Front Door, replicas and probes</p>
         </div>
-        <span className={cx('phase-pill', `phase-${runbook.phase}`)}>
-          <span className="dot" />
-          {PHASE_LABEL[runbook.phase]}
-        </span>
+        <div className="runbook-head-right">
+          <span className={cx('phase-pill', `phase-${runbook.phase}`)}>
+            <span className="dot" />
+            {PHASE_LABEL[runbook.phase]}
+          </span>
+          {onResetClocks ? (
+            <button
+              className="btn ghost small"
+              disabled={!canReset || resetting}
+              title={canReset ? 'Ignore earlier drills: clear RTO and duration clocks' : 'Available when the lab is Normal or Restored'}
+              onClick={() => setConfirmReset(true)}
+            >
+              ↺ Reset clocks
+            </button>
+          ) : null}
+        </div>
       </header>
 
       <p className="runbook-headline">{runbook.headline}</p>
+      {runbook.clocksResetAt ? (
+        <p className="muted small">
+          Clocks reset {fmtTime(runbook.clocksResetAt)}
+          {runbook.clocksResetBy ? ` by ${runbook.clocksResetBy}` : ''} - earlier events ignored
+        </p>
+      ) : null}
+
+      <ConfirmDialog
+        open={confirmReset}
+        title="Reset runbook clocks"
+        body="Clears the RTO and failover duration clocks and the step history so the next drill starts from zero. Nothing in Azure is changed; the activity log, probes and alerts are untouched."
+        details={['Only the runbook panel ignores events before now', 'A controller restart falls back to the normal lookback window']}
+        confirmLabel="Reset clocks"
+        busy={resetting}
+        onCancel={() => setConfirmReset(false)}
+        onConfirm={async () => {
+          setResetting(true);
+          try {
+            await onResetClocks?.();
+          } finally {
+            setResetting(false);
+            setConfirmReset(false);
+          }
+        }}
+      />
 
       <div className="rto-grid">
         <div className={cx('rto', `tone-${rtoTone}`)}>

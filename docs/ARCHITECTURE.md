@@ -286,6 +286,12 @@ has been healthy for 15 minutes; Front Door has already returned internet traffi
 `scripts\failback.ps1` implement the identical steps for humans (break-glass), with `-WhatIf` support; `failback.ps1`
 also re-enables `agw-eus2` if it finds it `Disabled`.
 
+The Scenario Controller's **Manual failover** (fallback when the agents are unavailable) runs the same sequence with
+hard gates and no per-step approval: fresh DNS validation, S04 parity, warm-up on the serving revision, the IP-pinned
+authenticated `smoke.sh` run on `vm-drlab-onprem`, revalidation, an etag-conditional DNS update, then 3 fresh
+client samples over normal DNS from the VM. It ends `BLOCKED` (DNS untouched), `RECOVERED` or `DEGRADED` (DNS moved,
+clients not yet verified, no automatic revert). See [CONTROLLER.md](CONTROLLER.md#manual-failover-readiness-gates).
+
 ## Azure SRE Agent placement and A2A
 
 ![SRE agent topology](images/sre-agent-topology.svg)

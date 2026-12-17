@@ -1,4 +1,4 @@
-import type { ActionRecord, InRegionStatus, ScenarioInfo, Snapshot, ZoneRow } from './types';
+import type { ActionRecord, DriftValues, InRegionStatus, ScenarioInfo, Snapshot, ZoneRow } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -33,7 +33,9 @@ export const api = {
   me: () => request<{ user: string }>('/me'),
   action: (id: string) => request<ActionRecord>(`/actions/${encodeURIComponent(id)}`),
   scenario: (id: string, verb: ScenarioVerb, mode?: string) => post<ActionRecord>(`/scenarios/${encodeURIComponent(id)}/${verb}`, mode ? { mode } : {}),
-  manual: (kind: ManualKind) => post<ActionRecord>(`/manual/${kind}`),
+  manual: (kind: ManualKind, acceptDrift?: DriftValues & { phrase: string }) =>
+    post<ActionRecord>(`/manual/${kind}`, acceptDrift ? { acceptDrift } : {}),
   inregion: () => request<InRegionStatus>('/inregion'),
   zones: (refresh = false) => request<ZoneRow[]>(`/zones${refresh ? '?refresh=1' : ''}`),
+  resetClocks: () => post<{ clocksResetAt: string }>('/runbook/reset-clocks'),
 };

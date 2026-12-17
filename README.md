@@ -182,6 +182,10 @@ flowchart LR
   H -- yes, approved --> FB[Failback: DNS → primary,<br/>DR → 0]
 ```
 
+The Scenario Controller's manual failover button (fallback only) enforces the same gates in code - drift, ready
+replica, authenticated IP-pinned smoke test, conditional DNS update and verified client recovery - and reports
+`BLOCKED`, `RECOVERED` or `DEGRADED` ([docs/CONTROLLER.md](docs/CONTROLLER.md#manual-failover-readiness-gates)).
+
 ---
 
 ## What failover means in this lab

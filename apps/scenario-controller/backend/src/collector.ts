@@ -71,6 +71,20 @@ interface Slow {
 let fast: Fast | undefined;
 let slow: Slow | undefined;
 let snapshot: Snapshot | undefined;
+// In memory: the controller runs a single always-on replica; a restart falls back to the lookback window.
+let clocksReset: { at: number; by: string } | undefined;
+
+/** Operator "reset clocks" (e.g. after rehearsals): the runbook ignores everything before now. Only when idle. */
+export function resetClocks(by: string): string {
+  const phase = snapshot?.runbook.phase;
+  if (phase !== 'normal' && phase !== 'restored') {
+    throw Object.assign(new Error(`Clocks can only be reset when the lab is Normal or Restored (currently ${phase ?? 'unknown'})`), { status: 409 });
+  }
+  clocksReset = { at: Date.now(), by };
+  log.info('runbook clocks reset', { by });
+  build();
+  return new Date(clocksReset.at).toISOString();
+}
 
 async function pollFast(): Promise<void> {
   const errors: Err[] = [];
@@ -243,6 +257,7 @@ function build(): void {
     series: [s.telemetry.series.internal, s.telemetry.series.internet, internetSeries],
     internal: internalLast,
     internet: internetLast,
+    clocksReset,
   });
 
   const lawId = config.lawId;
