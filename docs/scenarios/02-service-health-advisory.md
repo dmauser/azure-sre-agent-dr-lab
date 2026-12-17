@@ -10,6 +10,7 @@
 | **Time to symptom** | None (that is the point) |
 | **Time to alert** | 1–3 min (ingestion + 1-min evaluation) |
 | **Handled by** | `sre-dr-cus` → subagent `regional-failover` (assess / prepare path) |
+| **Dedupe** | Only `dr-lab-service-health-eastus2` fires (probes stay green): one thread, no in-region alert. The ops agent is asked once over A2A by the owner thread and takes no action |
 | **Scripts** | [`scenarios/s02-service-health-advisory/`](../../scenarios/s02-service-health-advisory/) |
 
 ---
@@ -108,7 +109,9 @@ origins. Does not meet the two-signal rule in `safety-rules`.
 
 ## Expected agent behaviour
 
-1. Summarises the event (services, region, start time) and states clearly: **no impact observed**.
+1. Summarises the event (services, region, start time) and states clearly: **no impact observed**. As the owner
+   thread it asks `sre-ops-eus2` one read-only A2A question (runbook step 1.6, `ops-status`) and records the answer or
+   "unreachable"; the ops agent takes no action and opens no parallel investigation.
 2. Runs the readiness checklist; reports DR **Ready** (or a blocker — combine with S04 to show this).
 3. Recommends — does not execute — preparation: optionally scale the DR app to `min-replicas 1`, keep watching the
    probe, and states the **failover trigger**: "internal probe success < 50 % for 2 consecutive 5-min bins, or Front

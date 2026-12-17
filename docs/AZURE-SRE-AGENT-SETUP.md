@@ -29,7 +29,7 @@ agent-unit limit); the configure script prints them with the exact values at the
 |---|---|---|
 | Region / RG | East US 2, `rg-drlab-primary-eus2` | **Central US**, `rg-drlab-dr-cus` |
 | Role | Day-to-day application operations: 5xx, latency, revisions, config | **DR orchestrator**: regional events, failover/failback, DR readiness |
-| Receives work from | Chat; in production ServiceNow application incidents | Azure Monitor `dr-lab-*` alerts, P1 HTTP trigger, daily scheduled task, A2A from the ops agent |
+| Receives work from | Chat; in production ServiceNow application incidents | Azure Monitor `dr-lab-*` alerts, P1 HTTP trigger, optional daily scheduled task, A2A from the ops agent |
 | Incident platform | none in the lab (production: ServiceNow) | **Azure Monitor** (`dr-lab-regional` response plan) |
 | Subagents | `app-incident-investigator` | `regional-failover`, `dr-readiness`, `dr-status` |
 | A2A | **outgoing** → DR agent (asks "is this regional?") | **incoming** from ops agent (`dr-status`, read-only) |
@@ -53,7 +53,7 @@ flowchart LR
     end
     AM["Azure Monitor alerts<br/>dr-lab-*"] -->|incident platform| DR
     ITSM["ServiceNow P1<br/>(simulate-major-incident.ps1)"] -->|HTTP trigger| DR
-    SCHED["13:00 UTC daily"] -->|scheduled task| DR
+    SCHED["13:00 UTC daily (opt-in)"] -->|scheduled task| DR
     OPS -->|A2A: is this regional?| DR
     DR -.VNet integration.-> SNET
     CHAT["Engineer (chat)"] --> OPS
@@ -113,7 +113,7 @@ az role assignment list --assignee $o.sre_dr_principal_id --all --subscription $
 | Data plane | Subagents | `app-incident-investigator` | `regional-failover`, `dr-readiness`, `dr-status` | `sre-agent/subagents/` |
 | Data plane | Knowledge | `architecture-overview.md` | `dr-runbook.md`, `architecture-overview.md` | `sre-agent/knowledge/` |
 | Data plane | Response plans | none (default deleted) | `dr-lab-regional`: title contains `dr-lab-`, Sev1/Sev2 → `regional-failover`, Review, 1 automated attempt (default deleted) | `sre-agent/incident-filters.json` |
-| Data plane | Scheduled task | — | `dr-readiness-daily`, `0 13 * * *` → `dr-readiness` | `sre-agent/scheduled-tasks/` |
+| Data plane | Scheduled task (opt-in, `-EnableReadinessSchedule`) | — | `dr-readiness-daily`, `0 13 * * *` → `dr-readiness` | `sre-agent/scheduled-tasks/` |
 | Data plane | HTTP trigger | — | `major-incident-p1` → `regional-failover` (best effort) | `sre-agent/http-triggers/` |
 | Data plane | A2A connections | outgoing `dr-agent` → DR; incoming ← DR UAMI → `app-incident-investigator` | outgoing `ops-agent` → ops; incoming ← ops UAMI → `dr-status` | `configure-sre-agent.ps1` via `/api/v2/a2a/*` ([section 4a](#4a-agent-to-agent-a2a-connections-preview)) |
 | Azure RBAC | A2A caller role | *SRE Agent Agent-to-Agent Caller* for the DR UAMI | same for the ops UAMI | Terraform `azurerm_role_assignment.sre_a2a_caller` |
@@ -171,8 +171,8 @@ Alert rules (all in `rg-drlab-global`):
 
 | Alert | Sev | Signal | Typical scenario |
 |---|---|---|---|
-| `dr-lab-api-unreachable-internal` | 1 | `ApiProbe_CL` Target=internal: ≥ 50 % non-200 in a 5-min bin | S01, S05 |
-| `dr-lab-api-unreachable-internet` | 2 | `ApiProbe_CL` Target=internet: ≥ 50 % non-200 | S05 (should self-heal via Front Door) |
+| `dr-lab-api-unreachable-internal` | 1 | `ApiProbe_CL` Target=internal: ≥ 50 % with no answer from the app (`Status 0` or a gateway 5xx without `x-app-version`) in a 5-min bin | S01, S05 |
+| `dr-lab-api-unreachable-internet` | 2 | `ApiProbe_CL` Target=internet: ≥ 50 % with no answer from the app | S05 (should self-heal via Front Door) |
 | `dr-lab-service-health-eastus2` | 1 | `SimulatedServiceHealth_CL` active incident for eastus2 | S02, S05 |
 | `dr-lab-internet-origin-degraded` | 2 | Front Door `OriginHealthPercentage` < 90 % (deep probe `/health/deep`: gateway **and** backend) | S01, S05 |
 | `dr-lab-probe-telemetry-missing` | 2 | `ApiProbe_CL` count < 1 in 10 min (every 5 min) — the probe is silent; the agent checks the VM and diagnostic logs, never fails over on it alone | probe VM stopped |
@@ -315,6 +315,10 @@ Production wiring: a ServiceNow business rule or Flow Designer action calls the 
 
 ## 6. Scheduled task: daily DR readiness
 
+**Opt-in.** To keep the active-flow cost down (~5–15 AAU per run, ~$15–45/month daily), the task is not created by
+default and `configure-sre-agent.ps1` deletes it if present. Enable it with
+`./scripts/configure-sre-agent.ps1 -Agent dr -EnableReadinessSchedule`. The `dr-readiness` subagent is always deployed.
+
 | Item | Value |
 |---|---|
 | Agent | `sre-dr-cus` |
@@ -323,14 +327,14 @@ Production wiring: a ServiceNow business rule or Flow Designer action calls the 
 | Checks | DR APIM health, ACA config parity (`APP_VERSION`), APIM hostname certificate expiry (from `az apim show`; the agent's CLI tool blocks `az keyvault`), App Gateway backend health, DNS TTL, Front Door origin state, both resolvers, DR min replicas, recent probe success through `api-cus` |
 | Result | READY / DEGRADED / NOT READY with a table of findings and the fix commands |
 
-Run it on demand: *Builder* → *Scheduled tasks* → `dr-readiness-daily` → **Run now**, or in chat
-*"Run the DR readiness check now."* From a terminal:
+Run it on demand in chat (*"Run the DR readiness check now."*) or, when the task is enabled, *Builder* →
+*Scheduled tasks* → `dr-readiness-daily` → **Run now**. From a terminal:
 
 ```powershell
 ./scripts/ask-agent.ps1 -Message 'Run the /agent dr-readiness check now and give a GO/NO-GO verdict for failover.'
 ```
 
-Scenario S04 (config drift) is designed to be caught by this task.
+Scenario S04 (config drift) is caught by this check (on demand, or by the task when enabled).
 
 ### Driving the agents from a terminal
 
@@ -444,7 +448,7 @@ Afterwards restore Review mode with `./scripts/configure-sre-agent.ps1 -Agent bo
 
 - Two agents' **always-on** flow = 2 × 4 AAU/agent-hour × US$0.10 = **US$584/month**, billed from creation until the
   agent is **deleted** (stopping does not stop it). Deploy with `-SkipSreAgents` or destroy the lab when idle.
-- One automated investigation per incident; the daily task is the only schedule.
+- One automated investigation per incident; no recurring schedule by default (the daily readiness task is opt-in).
 - Typical active flow: incident investigation ≈ 12–35 AAU; investigation + remediation ≈ 30–87 AAU.
 - Whole lab ≈ US$1,672/month 24×7, ≈ US$39 per demo day — [COST.md](COST.md).
 

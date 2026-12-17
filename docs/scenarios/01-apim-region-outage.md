@@ -10,6 +10,7 @@
 | **Time to symptom** | Immediate (internal); 30–90 s until Front Door moves the internet path |
 | **Time to alert** | 2–5 min |
 | **Handled by** | `sre-dr-cus` → subagent `regional-failover` (response plan `dr-lab-regional`) |
+| **Dedupe** | Several `dr-lab-*` rules fire; `regional-failover` Step 0 elects one owner thread (`dr-lab-api-unreachable-internal`), the others correlate. No in-region alert fires: no traffic reaches the East US 2 gateway and `app-lab-orders-5xx-*` count only backend-returned errors. The ops agent stays out (platform signal `chaos-*` deny) |
 | **Scripts** | [`scenarios/s01-apim-region-outage/`](../../scenarios/s01-apim-region-outage/) |
 
 ---
@@ -111,7 +112,7 @@ Default mode starts the Chaos Studio experiment in `rg-drlab-primary-eus2` (NSG 
 
 | Alert | Fires after | Notes |
 |---|---|---|
-| `dr-lab-api-unreachable-internal` | 2–5 min | ≥ 50 % non-200 internal probes in a 5-min bin, evaluated every minute |
+| `dr-lab-api-unreachable-internal` | 2–5 min | ≥ 50 % internal probes with no answer from the app (`Status 0` or a gateway 5xx without `x-app-version`; app 5xx/4xx/429 excluded) in a 5-min bin, evaluated every minute |
 | `dr-lab-internet-origin-degraded` | 3–6 min | Metric, `OriginHealthPercentage` < 90 for `agw-eus2` |
 | `dr-lab-api-unreachable-internet` | rarely | Only if the internet failover takes long enough to fail half a 5-min bin |
 
@@ -158,8 +159,10 @@ internal path.
 
 `sre-dr-cus` (Review mode):
 
-1. Posts the triage: probe numbers, origin health, deny rule, Service Health (none), ops agent answer over A2A
-   (optional, "no app change").
+1. Posts the triage: probe numbers, origin health, deny rule, Service Health (none), and the ops agent's answer to the
+   owner thread's single read-only A2A question (runbook step 1.6, handled by `ops-status`; "no app change", or
+   "unreachable" recorded as a signal). Correlating `dr-lab-*` threads post a "correlated, no action" note instead.
+   `sre-ops-eus2` does not triage in parallel: if an `app-lab-*-eus2` alert fires, it records the DR agent as owner.
 2. Notes the internet path already failed over automatically — **no action needed there**.
 3. Proposes the runbook, one approval per step:
    1. `az containerapp update -n orders-api -g rg-drlab-dr-cus --min-replicas 1`

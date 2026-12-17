@@ -18,9 +18,10 @@ description: Guardrails for regional failover and failback in the Contoso DR lab
      `agw-eus2` unhealthy (`OriginHealthPercentage` < 90 or App Gateway backend unhealthy), or the ops agent
      being unreachable over A2A while the probe fails.
   A Service Health advisory **without** probe impact → prepare (readiness check, warm DR) but do **not** swap DNS.
-- **Rule out application and identity causes first.** HTTP 401/403 = token/Entra problem; 5xx with a healthy
-  gateway and a recent revision or `APP_VERSION` change = application problem (hand to the ops agent). These
-  are not regional events, and failing over would just move the problem.
+- **Rule out application and identity causes first.** HTTP 401/403 = token/Entra problem (global, ops agent);
+  5xx with a healthy gateway and a recent revision or `APP_VERSION` change = application problem, owned in-region
+  (East US 2 → ops agent via its own alert/incident; Central US → `app-incident-investigator-cus`). Never send a
+  write request to the other agent over A2A. These are not regional events, and failing over would just move the problem.
 - **Smoke-test before cutover.** Never point DNS at the DR gateway until `/health/` **and** an authenticated
   `GET /orders-api/orders` through `{{apim_dr_private_ip}}` return 200 from Central US.
 - **Internet path fails over automatically.** Front Door moves traffic to `agw-cus` on its own. It also fails

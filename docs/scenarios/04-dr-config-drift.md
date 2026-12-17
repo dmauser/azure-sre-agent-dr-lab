@@ -6,9 +6,10 @@
 | **Category** | Readiness |
 | **Severity** | Failover blocker (no alert) |
 | **Fault** | DR Container App `orders-api` (`rg-drlab-dr-cus`) env var `APP_VERSION` set to `0.9.0-stale`; primary runs `1.0.0` |
-| **Detection** | Scheduled task `dr-readiness-daily` (13:00 UTC) on `sre-dr-cus` → subagent `dr-readiness`, or on request |
+| **Detection** | On request: `dr-readiness` check on `sre-dr-cus` (chat or `./scripts/ask-agent.ps1`); optionally the scheduled task `dr-readiness-daily` (13:00 UTC, opt-in with `configure-sre-agent.ps1 -EnableReadinessSchedule`) |
 | **Time to symptom** | None for users — until you fail over |
-| **Handled by** | `sre-dr-cus` → `dr-readiness` |
+| **Handled by** | `sre-dr-cus` → `dr-readiness` (read-only, no A2A call; any drift fix is Central US only) |
+| **Dedupe** | No alert fires (drift is silent until a failover); single on-demand `dr-readiness` run, no in-region or regional incident |
 | **Scripts** | [`scenarios/s04-dr-config-drift/`](../../scenarios/s04-dr-config-drift/) |
 
 ---
@@ -33,7 +34,7 @@ treats version drift as a **blocker** that must be resolved before (or explicitl
 flowchart LR
   INJ[inject.ps1] -->|APP_VERSION=0.9.0-stale| ACA2[orders-api · Central US]
   ACA1[orders-api · East US 2<br/>APP_VERSION=1.0.0]
-  SCH[[dr-readiness-daily<br/>13:00 UTC]] --> DR[sre-dr-cus · dr-readiness]
+  SCH[[readiness check on demand<br/>or dr-readiness-daily opt-in]] --> DR[sre-dr-cus · dr-readiness]
   DR -->|az containerapp show| ACA1 & ACA2
   DR --> KV[Key Vault cert expiry]
   DR --> DNS[DNS TTL / record]
@@ -71,8 +72,11 @@ happens; the internet path shows the stale version only if traffic is already in
 
 ## Expected alert
 
-None. This is intentionally caught by the **scheduled readiness task**, not by an alert. To demo it immediately, ask
-the agent (prompt below) or run the scheduled task now from the portal (**Scheduled tasks → dr-readiness-daily → Run**).
+None. This is caught by the **readiness check**, not by an alert. To keep the lab cheap the daily scheduled task is
+off by default, so run the check on demand (prompt below, or
+`./scripts/ask-agent.ps1 -Message '/agent dr-readiness Run a full DR readiness check and give a GO/NO-GO verdict.'`).
+If you enabled the task (`-EnableReadinessSchedule`), you can also run it from the portal (**Scheduled tasks →
+dr-readiness-daily → Run**).
 
 ---
 

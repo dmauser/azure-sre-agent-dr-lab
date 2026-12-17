@@ -8,25 +8,30 @@
 
     sre-dr-cus   (DR orchestrator, Central US)
       common prompts  dr-lab-context, safety-rules
-      subagents       regional-failover, dr-readiness, dr-status (read-only A2A handler)
+      subagents       regional-failover, dr-readiness, dr-status (read-only A2A handler),
+                      app-incident-investigator-cus (Central US in-region incidents)
       skills          apim-regional-failover, api-probe-analysis, frontdoor-origin-health
       knowledge       dr-runbook.md, architecture-overview.md
-      scheduled task  dr-readiness-daily (13:00 UTC)
-      incident plan   dr-lab-regional (alerts titled dr-lab-*, Sev1/Sev2 -> regional-failover); default plan deleted
+      scheduled task  dr-readiness-daily (13:00 UTC) only with -EnableReadinessSchedule; otherwise it is deleted
+      incident plans  dr-lab-regional (alerts titled dr-lab-*, Sev1/Sev2 -> regional-failover)
+                      app-lab-orders-*-cus (Central US in-region alerts, Sev2/Sev3 -> app-incident-investigator-cus)
+                      default plan deleted
       HTTP trigger    major-incident-p1 (best effort; portal steps printed on failure)
 
     sre-ops-eus2 (application agent, East US 2)
       common prompts  dr-lab-context, safety-rules
-      subagents       app-incident-investigator
+      subagents       app-incident-investigator, ops-status (read-only A2A handler)
       skills          api-probe-analysis
       knowledge       architecture-overview.md
-      incident plan   app-lab-inregion (alerts titled app-lab-*, Sev2/Sev3 -> app-incident-investigator); default plan deleted
+      incident plans  app-lab-orders-*-eus2 and app-lab-client (East US 2 in-region + identity alerts, Sev2/Sev3 ->
+                      app-incident-investigator); default plan deleted
 
+  incident-filters.json entries with "titleContainsAny" expand into one plan per token (plan name = token).
   {{output_name}} placeholders in the markdown are replaced with Terraform output values.
   Everything is idempotent: re-running updates the objects in place.
 
   Agent-to-Agent (with -Agent both): creates the incoming connection on each receiver (caller = the other agent's
-  user-assigned identity, handler dr-status / app-incident-investigator) and the outgoing connection on each caller
+  user-assigned identity, read-only handler dr-status / ops-status) and the outgoing connection on each caller
   (Agent Card URL, connect as its UAMI) through the data-plane API /api/v2/a2a/*, runs the connection check, and adds
   the RemoteAgent tool to regional-failover / app-incident-investigator when the check passes.
   VNet integration and the monthly agent-unit limit remain portal steps; the script prints them at the end.
@@ -66,11 +71,17 @@
   approval (observed 2026-12: the write ran 3 s after "approve" in the chat with the policy present).
   Off: removes those two entries (other policy entries are preserved).
 
+.PARAMETER EnableReadinessSchedule
+  Creates the daily scheduled task dr-readiness-daily (13:00 UTC) on the DR agent. Off by default to save active-flow
+  agent units: each run is a full read-only investigation (~5-15 AAU). Without the switch the task is deleted if it
+  exists; the dr-readiness subagent stays available on demand (chat or ./scripts/ask-agent.ps1).
+
 .EXAMPLE
   ./scripts/configure-sre-agent.ps1
   ./scripts/configure-sre-agent.ps1 -Agent dr -EnableA2ATool
   ./scripts/configure-sre-agent.ps1 -Agent ops -SkipA2A -ResponsePlanMode Autonomous -ReinvestigationCooldownHours 0
   ./scripts/configure-sre-agent.ps1 -Agent ops -SkipA2A     # back to Review, cooldown 1 h
+  ./scripts/configure-sre-agent.ps1 -Agent dr -EnableReadinessSchedule   # opt in to the daily readiness task
 #>
 [CmdletBinding()]
 param(
@@ -82,7 +93,8 @@ param(
     [switch]$ForceKnowledge,
     [ValidateSet('Review', 'Autonomous', 'ReadOnly')][string]$ResponsePlanMode = 'Review',
     [ValidateSet('Ask', 'Off')][string]$WriteApproval = 'Ask',
-    [ValidateRange(0, 24)][int]$ReinvestigationCooldownHours = -1
+    [ValidateRange(0, 24)][int]$ReinvestigationCooldownHours = -1,
+    [switch]$EnableReadinessSchedule
 )
 
 . "$PSScriptRoot\lib\common.ps1"
@@ -188,8 +200,8 @@ function Invoke-A2A([string]$Method, [string]$Endpoint, [string]$Path, $Body, [h
 $a2aLinks = @(
     @{ caller = 'ops'; receiver = 'dr'; handler = 'dr-status'; name = 'dr-agent'
        description = "DR agent in Central US ($($o['sre_dr_agent_name'])). Consult (read-only) to ask whether there is a regional event in East US 2, which region currently serves the Orders API, and whether the DR region is ready to take traffic." }
-    @{ caller = 'dr'; receiver = 'ops'; handler = 'app-incident-investigator'; name = 'ops-agent'
-       description = "Primary-region operations agent in East US 2 ($($o['sre_ops_agent_name'])). Owns orders-api, the primary APIM, App Gateway agw-eus2 and on-prem connectivity in East US 2. Consult for primary-side evidence and health before failover or failback; no answer is itself a regional-loss signal." }
+    @{ caller = 'dr'; receiver = 'ops'; handler = 'ops-status'; name = 'ops-agent'
+       description = "Primary-region operations agent in East US 2 ($($o['sre_ops_agent_name'])). Owns orders-api, the primary APIM, App Gateway agw-eus2, on-prem connectivity in East US 2 and the client app identity. Consult (read-only) for primary-side evidence and health before failover or failback; no answer is itself a regional-loss signal." }
 )
 
 $a2aReady = @{ ops = $false; dr = $false }
@@ -202,6 +214,14 @@ if ($Agent -eq 'both' -and -not $SkipA2A) {
         $r = @{ name = "$($o["sre_$($l.receiver)_agent_name"])"; ep = "$($o["sre_$($l.receiver)_agent_endpoint"])".TrimEnd('/') }
         if (-not $c.oid -or -not $c.mi) { Write-Warn2 "$($c.name): missing Terraform output sre_$($l.caller)_principal_id / _uami_id - run terraform apply."; continue }
         try {
+            # 0. The handler must exist on the receiver before the incoming connection can route to it ("The selected
+            #    handler is unavailable" on a fresh agent). Handlers are read-only; the apply loop below re-upserts them.
+            $hs = Get-Spec "subagents\$($l.handler).md"
+            Set-ExtendedItem $r.ep 'agents' $hs.name 'ExtendedAgent' @{
+                instructions = $hs.body; handoffDescription = $hs.description; handoffs = @(); tools = $readTools
+                agentType = 'Autonomous'; temperature = 0.2; enableSkills = $true; allowedSkills = @()
+            }
+
             # 1. Receiver approves the caller's UAMI and routes it to a scoped handler.
             $key = "$($tenantId.ToLower())_$($c.oid.ToLower())"
             $in = @{ caller = @{ tenantId = $tenantId; objectId = $c.oid }; handler = $l.handler; callerDisplayName = "$($c.name) (id-$($c.name))"; enabled = $true }
@@ -260,9 +280,10 @@ $plan = @{
             @{ file = 'regional-failover'; tools = $writeTools + (Get-A2ATools 'dr'); skills = @('apim-regional-failover', 'api-probe-analysis', 'frontdoor-origin-health') }
             @{ file = 'dr-readiness'; tools = $readTools + @('PlotAreaChartWithCorrelation'); skills = @('api-probe-analysis', 'frontdoor-origin-health') }
             @{ file = 'dr-status'; tools = $readTools; skills = @('api-probe-analysis') }
+            @{ file = 'app-incident-investigator-cus'; tools = $writeTools + (Get-A2ATools 'dr'); skills = @('api-probe-analysis') }
         )
         knowledge = @('dr-runbook.md', 'architecture-overview.md')
-        tasks     = @('dr-readiness-daily')
+        tasks     = @(if ($EnableReadinessSchedule) { 'dr-readiness-daily' })
         triggers  = @('major-incident-p1')
     }
     ops = @{
@@ -270,6 +291,7 @@ $plan = @{
         skills    = @('api-probe-analysis')
         subagents = @(
             @{ file = 'app-incident-investigator'; tools = $writeTools + (Get-A2ATools 'ops'); skills = @('api-probe-analysis') }
+            @{ file = 'ops-status'; tools = $readTools; skills = @('api-probe-analysis') }
         )
         knowledge = @('architecture-overview.md')
         tasks     = @()
@@ -391,9 +413,31 @@ foreach ($key in $agents.Keys) {
             } catch { Write-Warn2 "$($s.name): $_  (create it in the portal: Scheduled tasks > New, cron '$($s['cronExpression'])', subagent $($s['agent']))" }
         }
     }
+    # Delete repo-defined tasks for this agent that are no longer in the plan (e.g. dr-readiness-daily without
+    # -EnableReadinessSchedule). One-off tasks from run-agent-task.ps1 are not in sre-agent\scheduled-tasks and are kept.
+    $managedTasks = @(Get-ChildItem (Join-Path $configDir 'scheduled-tasks') -Filter *.md -ErrorAction SilentlyContinue |
+        ForEach-Object { Read-MarkdownSpec $_.FullName } | Where-Object { $_['targetAgent'] -eq $key } | ForEach-Object { $_.name })
+    $staleTasks = @($managedTasks | Where-Object { $_ -notin @($p.tasks) })
+    if ($staleTasks.Count) {
+        try {
+            foreach ($item in Get-ListItems (Invoke-SreApi -Method Get -Endpoint $ep -Path "$ext/scheduledtasks")) {
+                $n = Get-ItemName $item
+                if ($n -in $staleTasks) {
+                    Invoke-SreApi -Method Delete -Endpoint $ep -Path "$ext/scheduledtasks/$n" | Out-Null
+                    Write-Ok "deleted scheduled task '$n' (opt-in: -EnableReadinessSchedule)"
+                }
+            }
+        } catch { Write-Warn2 "Could not list/clean scheduled tasks: $_" }
+    }
 
     Write-Step "[$($ag.name)] Incident response plans"
-    $wanted = @($filterDefs[$key] ?? @())
+    # A definition with titleContainsAny expands into one plan per token (each plan matches a single substring);
+    # the plan is named after the token so the stale-plan cleanup below keeps exactly these.
+    $wanted = @(foreach ($d in @($filterDefs[$key] ?? @())) {
+        if ($d['titleContainsAny']) {
+            foreach ($tok in @($d['titleContainsAny'])) { $c = @{} + $d; $c.Remove('titleContainsAny'); $c['name'] = $tok.TrimEnd('-'); $c['titleContains'] = $tok; $c }
+        } else { $d }
+    })
     foreach ($f in $wanted) {
         $props = @{
             incidentPlatform                  = 'AzMonitor'

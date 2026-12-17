@@ -324,9 +324,9 @@ clients not yet verified, no automatic revert). See [CONTROLLER.md](CONTROLLER.m
 | | `sre-ops-eus2` | `sre-dr-cus` |
 |---|---|---|
 | Region / RG | East US 2 / `rg-drlab-primary-eus2` | Central US / `rg-drlab-dr-cus` |
-| Purpose | Application incidents inside one region (5xx, latency, throttling, revisions, config), fixed in place | Regional events, failover/failback, DR readiness |
-| Trigger sources | Azure Monitor alerts `app-lab-*` (Sev2/Sev3) → response plan `app-lab-inregion`; chat (production: ServiceNow incident platform); A2A from DR (optional) | Azure Monitor alerts `dr-lab-*` (Sev1/Sev2), HTTP trigger `major-incident-p1`, scheduled task `dr-readiness-daily`, A2A handler `dr-status` |
-| Subagents | `app-incident-investigator` | `regional-failover`, `dr-readiness`, `dr-status` |
+| Purpose | East US 2 application incidents (5xx, latency, throttling, revisions, config) and global identity (S10), fixed in place | Regional events, failover/failback, DNS, DR readiness, Central US application incidents |
+| Trigger sources | Azure Monitor alerts `app-lab-orders-*-eus2` + `app-lab-client-*` (Sev2/Sev3) → response plan `app-lab-eus2`; chat (production: ServiceNow incident platform); incoming A2A → `ops-status` (read-only) | Azure Monitor alerts `dr-lab-*` (Sev1/Sev2) → `dr-lab-regional`, `app-lab-orders-*-cus` → `app-lab-cus`; HTTP trigger `major-incident-p1`; scheduled task `dr-readiness-daily` (opt-in); incoming A2A → `dr-status` (read-only) |
+| Subagents | `app-incident-investigator`, `ops-status` (A2A handler) | `regional-failover`, `dr-readiness`, `dr-status` (A2A handler), `app-incident-investigator-cus` |
 | Mode | Review | Review |
 | Azure access | Reader, Monitoring Reader, Log Analytics Reader on all four RGs (write roles opt-in) | same |
 | Network | public | VNet-integrated into `snet-sre-agent` (egress only) |
@@ -352,7 +352,7 @@ sequenceDiagram
   AM->>DR: dr-lab-api-unreachable-internal (Sev1)
   AM->>DR: dr-lab-service-health-eastus2 (Sev1)
   DR->>DR: regional-failover: triage (probe, Service Health, AFD origins)
-  DR-)OPS: A2A (RemoteAgent): "app errors / recent changes in East US 2?"
+  DR-)OPS: A2A once, owner thread only (RemoteAgent → ops-status): "app errors / recent changes in East US 2?"
   alt -OpsAgentDown (A2A link disabled)
     OPS--xDR: call refused
     DR->>DR: record "ops agent unreachable" as an extra regional signal
@@ -362,14 +362,67 @@ sequenceDiagram
   DR->>H: Regional event, high confidence → runbook (warm DR, smoke test, DNS swap)
   H-->>DR: approve each step
   DR->>H: Mitigated: internal + internet served by Central US
-  Note over DR,OPS: Normal times: OPS asks DR "is this regional?" via the dr-status handler (read-only)
+  Note over OPS: app-lab-*-eus2 alerts also fire → ops records "regional event owned by DR", no A2A, no action
+  Note over DR,OPS: Grey zone only (no dr-lab-* alert): OPS asks DR once via dr-status (read-only)
 ```
 
 </details>
 
-A2A rules: the receiving agent decides which subagent handles incoming requests (`dr-status` is read-only), the
-caller gets the `RemoteAgent` tool, requests are one hop only, and incoming A2A work never performs writes. A2A
+A2A rules: the receiving agent decides which subagent handles incoming requests (`dr-status` on the DR agent,
+`ops-status` on the ops agent — both read-only), the caller gets the `RemoteAgent` tool, requests are one hop only
+(handlers never call back), and incoming A2A work never performs writes. A2A
 connections are created in the portal (see [AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md)).
+
+### Separation of duties and the A2A contract
+
+- **Region-local ownership.** DR agent: regional events (`dr-lab-*`), P1, failover/failback, DNS, DR readiness and
+  Central US in-region incidents. Ops agent: East US 2 in-region incidents and the global identity alerts. Neither
+  agent writes in the other's region.
+- **Incoming A2A is read-only** (`dr-status`, `ops-status`): no writes, no action proposals, no call back.
+- **One question per event, asked only by the owner thread**, time-boxed (~2 min), never retried. No answer is itself
+  evidence. Work for the other agent reaches it through its own alert or incident, never as an A2A request.
+- **Deference — one shared in-region test.** East US 2 is *regional* (DR owns) when an independent platform signal
+  exists (Service Health, `chaos-*`/`s05-*` NSG deny, peering down, ops agent unreachable) or its gateway stops
+  answering; otherwise it is *in-region* (ops owns), even if a `dr-lab-*` alert fired as a side effect. Both
+  `app-incident-investigator` (step 4) and `regional-failover` (Step 0b) apply the same test, so exactly one keeps the
+  incident and the other posts a one-line handoff. On the DR agent, correlating `dr-lab-*` threads and P1/chat threads
+  defer to the alert-owned thread (`regional-failover` Step 0).
+
+| Scenario | Owner (agent · subagent) | A2A caller → handler | When | Duplication guard | Separation of duties |
+|---|---|---|---|---|---|
+| S01 APIM region outage | DR · `regional-failover` (owner alert thread) | DR → `ops-status` | Once, Step 1.6 of the owner thread | Step 0 owner election; correlating threads skip A2A; in-region alerts stay quiet (backend errors only) | DR scales DR app + swaps DNS (approved); ops takes no action |
+| S02 Service Health advisory | DR · `regional-failover` | DR → `ops-status` | Once, Step 1.6 | Step 0 owner election | DR prepares only (readiness, warm DR); no DNS; ops no action |
+| S03 Major incident P1 | DR · `regional-failover` via `major-incident-p1` (owner only if no `dr-lab-*` alert owns the event) | DR → `ops-status` | Once, only if the P1 thread is owner | P1 thread becomes observer/status when an alert thread owns | P1 never asks ops to act; non-regional → named owner |
+| S04 DR config drift | DR · `dr-readiness` (on demand) | none | — | Single on-demand run | Read-only report; any drift fix is Central US only, with approval |
+| S05 Full region failure | DR · `regional-failover` (`dr-lab-api-unreachable-internal` thread) | DR → `ops-status` | Once, Step 1.6; refused with `-OpsAgentDown` = signal | Step 0 owner election across 3 alerts; ops defers on `app-lab-*-eus2` (no parallel triage, no A2A) | DR runs the runbook; ops never writes |
+| S06 Bad release (East US 2) | Ops · `app-incident-investigator` | ops → `dr-status` | Only in the grey zone (no `dr-lab-*`, unclear probes); green probes → none | One `app-lab-eus2` plan; DR opens no incident | Ops rolls back in East US 2 (approved); DR never writes |
+| S07 Latency (East US 2) | Ops · `app-incident-investigator` | ops → `dr-status` | Grey zone only; escalation variant with `dr-lab-*` firing → none (ops defers) | Escalation: DR owns, ops stops with a handoff note | Ops fixes in place; failover only by DR |
+| S08 APIM throttling (East US 2) | Ops · `app-incident-investigator` | ops → `dr-status` | Grey zone only (normally none) | Same as S06 | Ops removes the drifted East US 2 policy; Central US untouched |
+| S09 Zone resilience review | Ops (chat) | none | — | Chat only, no alert | Recommendation only |
+| S10 App identity failure | Ops · `app-incident-investigator` | none (never page DR) | — | `dr-lab-*` ignore `client-app`; `regional-failover` ignores `app-lab-client-*` | Ops fixes the credential; never failover |
+| Central US in-region (`app-lab-orders-*-cus`) | DR · `app-incident-investigator-cus` | DR → `ops-status` | Optional, once, only when East US 2 context changes the fix | Region-local plans `app-lab-cus` / `app-lab-eus2` | DR fixes Central US only; ops fixes its own copy |
+| P1 HTTP trigger | DR · `regional-failover` | DR → `ops-status` | Once, owner only | Defers to an alert-owned thread (Step 0) | As S03 |
+| DR readiness (daily, opt-in) | DR · `dr-readiness` | none | — | Scheduled (`-EnableReadinessSchedule`), read-only | Read-only report; drift fix needs approval |
+
+#### In-region vs multi-region dedupe matrix
+
+Layered guards, cheapest first: (1) alert design keeps each fault in its own alert family; (2) the shared in-region
+test and Step 0 owner election in the prompts settle what still cross-fires; (3) a human can override in the thread.
+Alert design: `dr-lab-api-unreachable-*` count only *no answer from the app* (`Status 0`, or a 5xx without the
+backend's `x-app-version` header) — never app 5xx, 4xx or 429; `app-lab-orders-5xx-*` count only 5xx returned by the
+backend (`BackendResponseCode >= 500`) and `-latency-*` only backend-answered calls, so a regional outage does not fire them.
+
+| Scenario | Owner (one thread) | Other-class alerts that can still fire | Dedupe guard |
+|---|---|---|---|
+| S01 APIM outage, S02 Service Health, S05 full failure | DR · `regional-failover` (Step 0 owner alert) | None in-region (no backend-returned errors; restarts/replicas unaffected) | Step 0 election across `dr-lab-*`; ops shared test → regional (NSG deny / Service Health / peering) |
+| S03 / P1 trigger | DR · `regional-failover` | Any `dr-lab-*` of the same event | P1 thread observes the alert-owned thread; Step 0b if East US 2 answers |
+| S04 drift, S09 zone review | DR `dr-readiness` / ops chat | None | On demand / chat only; S09 has no A2A |
+| S06 bad release, S08 throttling | Ops · `app-incident-investigator` | None (probe calls `listOrders`; app 5xx and 429 excluded from `dr-lab-*`; `/health/deep` green) | DR opens no incident |
+| S07 latency | Ops · `app-incident-investigator` | `dr-lab-api-unreachable-*` only if latency ≥ ~8 s (probe 10 s timeout) | Gateway still answering, no platform signal → `regional-failover` Step 0b stands down; ops keeps it |
+| S07 escalation (+ S01 deny) | DR · `regional-failover` | `app-lab-orders-latency-eus2` from before the deny | Ops shared test → regional (`chaos-*` deny) → handoff note, no A2A |
+| Crash loop / replicas 0 (East US 2) | Ops · `app-incident-investigator` (`-restarts`/`-replicas-eus2`) | `dr-lab-api-unreachable-*`, `dr-lab-internet-origin-degraded` (APIM 500 without backend) | Step 0b: gateway answering + no platform signal → DR stands down; Front Door shifting internet to Central US is automatic and harmless |
+| S10 identity | Ops · `app-incident-investigator` | None (`dr-lab-*` read only `internal`/`internet`; client rule ignores `Status 0`/5xx/429) | `regional-failover` ignores `app-lab-client-*` |
+| Central US in-region (after failover) | DR · `app-incident-investigator-cus` | East US 2 `dr-lab-*` still fired (Service Health, origin degraded) | East US 2 alerts are not a stop signal; hands off only if Central US is unreachable or a failover/failback is < 30 min old |
 
 ## In-region vs regional incidents
 
@@ -379,8 +432,8 @@ around it:
 | The primary region is … | Example | Signals | Alerts | Owner | Action |
 |---|---|---|---|---|---|
 | **Unreachable** | S01, S05 | Probes `Status 0`, Front Door origin unhealthy, Service Health | `dr-lab-*` (Sev1/2) | `sre-dr-cus` → `regional-failover` | Fail **over around** the fault (DNS swap, Front Door origin, DR scale-up) |
-| **Up but misbehaving** | S06–S08 | 5xx / p95 latency / 429 per operation in `ApiManagementGatewayLogs`; health probes green | `app-lab-*` (Sev2/3) | `sre-ops-eus2` → `app-incident-investigator` | Fix **in place** (rollback, restart / scale out, remove a drifted policy) |
-| **Healthy, at risk** | S09, S04 | Configuration review; S09 also watches the replica floor and restarts of `orders-api` | — (chat / scheduled task); `app-lab-orders-replicas-*` / `-restarts-*` (Sev3) if the floor is breached | ops (zones) / DR (readiness) | Report; changes only on approval |
+| **Up but misbehaving** | S06–S08 | 5xx / p95 latency / 429 per operation in `ApiManagementGatewayLogs`; health probes green | `app-lab-orders-*-<region>` (Sev2/3) | region-local: `-eus2` → `sre-ops-eus2` · `app-incident-investigator`; `-cus` → `sre-dr-cus` · `app-incident-investigator-cus` | Fix **in place** (rollback, restart / scale out, remove a drifted policy) |
+| **Healthy, at risk** | S09, S04 | Configuration review; S09 also watches the replica floor and restarts of `orders-api` | — (chat / on-demand readiness check); `app-lab-orders-replicas-*` / `-restarts-*` (Sev3) if the floor is breached | ops (zones) / DR (readiness) | Report; changes only on approval |
 | **Fine, but a global dependency is broken** | S10 | Client-app probe fails at `AuthStage = token` (`AADSTS…`) or reports `SecretExpiresInDays ≤ 14`; managed-identity probes green in every region | `app-lab-client-*` (Sev2/3, tag `regionRole = global`, description `[global]`) | `sre-ops-eus2` → `app-incident-investigator` | Fix the **credential** (Key Vault rollback, proper rotation); failover cannot help |
 
 Why the boundary holds by construction:
@@ -389,14 +442,19 @@ Why the boundary holds by construction:
   availability test and APIM's `/health/deep` only call the backend's `/healthz`, which the app never faults. A bad
   release, a slow backend or a gateway policy leaves them green — so a misbehaving region keeps its traffic.
 - **The synthetic probe calls `GET /orders`** with a 10 s timeout. S06 and S08 only affect `getOrder`; S07 slows
-  every call but stays under the timeout. `dr-lab-api-unreachable-*` keys on *no response* (`Status 0`), not on
-  latency or application errors.
+  every call but stays under the timeout. `dr-lab-api-unreachable-*` keys on *no answer from the app* (`Status 0`, or
+  a gateway 5xx without the backend's `x-app-version` header), not on latency, application errors or 429.
 - **Different alert families, different response plans.** `dr-lab-*` rules feed `dr-lab-regional` on the DR agent;
-  `app-lab-*` rules feed `app-lab-inregion` on the ops agent. The title filters do not overlap, so one alert never
+  `app-lab-*-eus2` / `app-lab-client-*` feed `app-lab-eus2` on the ops agent and `app-lab-*-cus` feed `app-lab-cus` on the
+  DR agent. The title filters do not overlap, so one alert never
   starts two investigations.
-- **A2A settles the grey zone.** The ops investigator asks `dr-status` (read-only) "is East US 2 a regional event?"
-  before proposing a fix. If the answer is **yes** — e.g. latency turned into unreachability (S07 escalation
-  variant) — it stops app troubleshooting and leaves the incident to the DR agent.
+- **No duplicated regional triage.** The in-region rules count only backend-returned errors and backend-answered
+  latency, so a regional event (S01, S05) does not fire them. Whatever still cross-fires (a crash loop or ≥ 8 s latency
+  trips `dr-lab-*`) is settled by the shared in-region test: exactly one agent keeps the incident, the other posts a
+  one-line handoff — no parallel triage, no A2A, no write.
+- **A2A settles only the grey zone.** With no `dr-lab-*` alert visible but unclear probes, the ops investigator asks
+  `dr-status` (read-only) once "is East US 2 a regional event?". If the answer is **yes** — e.g. latency turned into
+  unreachability (S07 escalation variant) — it stops and leaves the incident to the DR agent.
 
 <details open>
 <summary><b>Diagram: In-region vs regional incidents</b> (click to collapse/expand)</summary>
@@ -407,8 +465,10 @@ flowchart TB
   SIG -->|No response: probes Status 0,<br/>Front Door origin down, Service Health| REG[dr-lab-* alert]
   SIG -->|Responses are wrong / slow / refused:<br/>5xx, p95, 429 in gateway logs; /healthz green| APP[app-lab-* alert]
   REG --> DRA[sre-dr-cus · regional-failover<br/>needs ≥ 2 independent signals]
-  APP --> OPS[sre-ops-eus2 · app-incident-investigator]
-  OPS -.A2A dr-status: regional?.-> DRA
+  APP -->|-eus2| OPS[sre-ops-eus2 · app-incident-investigator]
+  APP -->|-cus| CUS[sre-dr-cus · app-incident-investigator-cus<br/>fix in place in Central US]
+  OPS -->|platform signal or gateway not answering: owned by DR, no A2A| HAND
+  OPS -.grey zone only: A2A once to dr-status.-> DRA
   OPS -->|NO| FIX[Propose one in-place fix<br/>rollback · restart/scale · policy removal]
   OPS -->|YES| HAND[Stop, hand off to DR]
   DRA --> FO[Propose failover runbook]
@@ -516,11 +576,12 @@ The three metric rules (`azurerm_monitor_metric_alert.inregion_aca`, same resour
 `orders-api` Container App itself — the resilience signals behind S09: is the floor of warm replicas actually running,
 and is any replica restarting? Both are silent at baseline (`RestartCount` 0, `Replicas` = `minReplicas`); none of the
 S06–S08 faults restart or remove replicas, so they never double-fire with the gateway-log rules. Same title prefix, so
-the ops agent's `app-lab-inregion` plan picks them up and the DR agent's `dr-lab-regional` plan ignores them.
+the owning region's plan picks them up (`app-lab-eus2` on the ops agent, `app-lab-cus` on the DR agent) and the DR agent's
+`dr-lab-regional` plan ignores them.
 
 The two identity rules (`azurerm_monitor_scheduled_query_rules_alert_v2.identity`, S10) are tagged `owner = sre-ops`,
 `regionRole = global` and their descriptions start with `[global]`, so the ops agent knows before its first query that
-a failover cannot help. They auto-mitigate and match the same `app-lab-inregion` plan.
+a failover cannot help. They auto-mitigate and match the ops agent's `app-lab-eus2` plan.
 
 `dr-lab-probe-telemetry-missing` exists so that a silent probe is never mistaken for a healthy API. The DR agent treats
 it as a monitoring blind spot (check the VM and use the diagnostic logs), never as a failover signal.
@@ -553,9 +614,10 @@ posture from Resource Graph. See [WORKBOOK.md](WORKBOOK.md).
 The DR agent's Azure Monitor incident platform picks up every fired `dr-lab-*` Sev1/Sev2 alert through the response
 plan `dr-lab-regional` (title contains `dr-lab-`), handled by `regional-failover`. Each alert rule opens its own
 thread (the merge window only joins re-fires of the same rule); the subagent's Step 0 elects one owner per regional
-event from live alert state so only one thread runs the runbook. The ops agent picks up `app-lab-*`
-Sev2/Sev3 alerts through the response plan `app-lab-inregion` (title contains `app-lab-`, Review mode, one automated
-investigation attempt, 1-hour merge window), handled by `app-incident-investigator`. Both plans are defined in
+event from live alert state so only one thread runs the runbook (a P1 or chat thread defers to an alert-owned thread).
+In-region Sev2/Sev3 alerts are region-local: `app-lab-eus2` on the ops agent (`app-lab-orders-*-eus2` and the global
+`app-lab-client-*`, handled by `app-incident-investigator`) and `app-lab-cus` on the DR agent (`app-lab-orders-*-cus`,
+handled by `app-incident-investigator-cus`); both Review mode, one automated investigation attempt, 1-hour merge window. All plans are defined in
 [`sre-agent/incident-filters.json`](../sre-agent/incident-filters.json).
 
 ## Fault injection paths
@@ -565,7 +627,7 @@ investigation attempt, 1-hour merge window), handled by `app-incident-investigat
 | S01 | Primary APIM unreachable | Chaos Studio NSG fault: `chaos-deny-apim-clients` (prio 100) on `nsg-drlab-apim-eus2`, sources 10.0.0.0/16 + 10.10.6.0/24, 30 min | Internal probe `Status=0`; AFD origin agw-eus2 unhealthy |
 | S02 | Service Health advisory | Row in `SimulatedServiceHealth_CL` (Advisory, Active, eastus2) | `dr-lab-service-health-eastus2` |
 | S03 | Major incident P1 | POST to the DR agent's HTTP trigger with an ITSM-style payload | HTTP trigger thread |
-| S04 | DR config drift | `APP_VERSION` of DR differs from primary | Daily readiness task |
+| S04 | DR config drift | `APP_VERSION` of DR differs from primary | On-demand readiness check (daily task opt-in) |
 | S05 | Full East US 2 failure | S01 + on-prem↔eus2 peering disabled + `s05-deny-frontdoor` on `nsg-drlab-agw-eus2` + Service Health incident; ops agent loss narrated, or simulated with `inject.ps1 -OpsAgentDown` (A2A link disabled) | All of the above |
 | S06 | Bad release | Primary orders-api: `APP_VERSION=1.4.0`, `FAULT_ERROR_RATE=0.4` (new revision); ~40 % HTTP 500 on `getOrder`; `/healthz` untouched; + `lab-load` | `app-lab-orders-5xx-eus2` |
 | S07 | Latency degradation | Primary orders-api: `FAULT_LATENCY_MS=2000` (±20 % jitter on `/orders*`); + `lab-load` | `app-lab-orders-latency-eus2` |

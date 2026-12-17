@@ -35,7 +35,7 @@ consumer path that needs an explicit failover decision (private DNS) and an inte
   first time.
 - Check the configure script reported both A2A checks OK and the portal-only steps are done (VNet integration) — [AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md#4-portal-only-steps).
 - Optionally run `./scripts/enable-sre-remediation.ps1` so the agent can execute the failover after you approve.
-- Make sure the `dr-readiness-daily` task ran today (or run it now) so there is a recent READY report to show.
+- Run the DR readiness check once (chat *"Run the DR readiness check now"*) so there is a recent READY report to show.
 
 **One hour before**
 
@@ -185,8 +185,9 @@ Show the architecture diagram.
 Show the call loop: both paths answer `x-apim-region: East US 2`. On the controller, both client cards show **East US 2**
 and the runbook header says *Normal*.
 
-> "There are two agents. The ops agent in East US 2 handles application problems. The DR agent runs in **Central
-> US** — if it lived in East US 2 it would fail together with what it's supposed to rescue."
+> "There are two agents. The ops agent in East US 2 handles application problems there. The DR agent runs in **Central
+> US** — if it lived in East US 2 it would fail together with what it's supposed to rescue — and it also fixes
+> application problems in Central US once traffic runs there."
 
 ## Scenario 04 — DR configuration drift (6 min)
 
@@ -197,8 +198,8 @@ and the runbook header says *Normal*.
 > "A release went to production last week. The DR region was forgotten. Nothing is broken — until the day you fail
 > over and customers get last month's API."
 
-In `sre-dr-cus`: *Builder → Scheduled tasks → dr-readiness-daily → Run now* (or chat *"Run the DR readiness check
-now"*).
+In `sre-dr-cus`: chat *"Run the DR readiness check now"* (or, if the opt-in task is enabled, *Builder → Scheduled
+tasks → dr-readiness-daily → Run now*).
 
 Point out in the result: verdict **DEGRADED**, `APP_VERSION` primary `1.0.0` vs DR `0.9.0-stale`, the exact
 `az containerapp update` fix, and everything else green (APIM, cert expiry, TTL 30 s, Front Door origin enabled,
@@ -336,8 +337,8 @@ Show (from the call loop and verify):
 - multiple alerts → one DR incident thread (merged).
 
 In `sre-dr-cus`, the agent sees ≥ 2 signals immediately (probe + Service Health + origin health), proposes the full
-regional failover (DR scale-up, smoke test from the on-prem VM, DNS swap). It may ask the ops agent over A2A for
-primary-side evidence; with `inject.ps1 -OpsAgentDown` that call is refused, and the agent records it as one more
+regional failover (DR scale-up, smoke test from the on-prem VM, DNS swap). The owner thread always asks the ops agent once over A2A for
+primary-side evidence (look for `A2A → ops agent` in the thread; answer within ~2 min); with `inject.ps1 -OpsAgentDown` that call is refused, and the agent records it as one more
 regional signal and proceeds alone. Approve; verify internal path now answers from Central US.
 
 ```powershell
@@ -360,7 +361,7 @@ Decision boundary to put on screen (from [ARCHITECTURE.md](ARCHITECTURE.md#in-re
 | Region is … | Signals | Owner | Action |
 |---|---|---|---|
 | Unreachable | Probes fail, Front Door origin down, Service Health — `dr-lab-*` | `sre-dr-cus` | Fail over around it |
-| Up but misbehaving | 5xx / latency / 429 in APIM gateway logs — `app-lab-*`; health probes green | `sre-ops-eus2` | Fix in place |
+| Up but misbehaving | 5xx / latency / 429 in APIM gateway logs — `app-lab-orders-*-<region>`; health probes green | East US 2 (`-eus2`): `sre-ops-eus2`; Central US (`-cus`, after a failover): `sre-dr-cus` → `app-incident-investigator-cus` | Fix in place |
 
 **S06 bad release (recommended):**
 
@@ -473,7 +474,7 @@ targeted `terraform apply`). `BadRotation` and `Expiring` are also on the Scenar
 | Chaos experiment fails to start | `./scenarios/s01-apim-region-outage/inject.ps1 -UseScript` |
 | Scenario Controller unavailable or stale | Switch to the workbook and `./scripts/watch-lab.ps1`; check `<controller_url>/healthz` later ([TROUBLESHOOTING.md](TROUBLESHOOTING.md#scenario-controller)) |
 | `app-lab-*` alert is slow (S06–S08) | Needs ≥ 20 gateway calls in 10 min — check `lab-load` in `verify.ps1`; meanwhile ask `sre-ops-eus2` in chat: *"Investigate 5xx on the Orders API in East US 2"* |
-| No incident thread on `sre-ops-eus2` | Response plan `app-lab-inregion` missing → `./scripts/configure-sre-agent.ps1 -Agent ops`; meanwhile use chat |
+| No incident thread on `sre-ops-eus2` | Response plans `app-lab-orders-*-eus2` / `app-lab-client` missing → `./scripts/configure-sre-agent.ps1 -Agent ops`; meanwhile use chat. A `-cus` alert goes to `sre-dr-cus` (plans `app-lab-orders-*-cus`), not the ops agent |
 | A `dr-lab-*` alert fires during S06–S10 | Not expected — run `verify.ps1`; check for a leftover regional fault (`./scripts/reset-lab.ps1`) |
 | S10 alert is slow or `client-app` rows have an empty `AuthStage` | DCR schema change still propagating (up to 30 min after a deploy) — show `verify.ps1` and ask `sre-ops-eus2` in chat: *"Client-credentials calls to the Orders API are failing with 401. Investigate."* |
 | Everything is a mess | `./scripts/reset-lab.ps1` (2–3 min), then `./scripts/validate.ps1` |
