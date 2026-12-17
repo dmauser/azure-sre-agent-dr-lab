@@ -66,7 +66,13 @@ State the classification, the signals you used (with numbers and times), and the
    `az containerapp update -n orders-api -g {{rg_dr}} --min-replicas 1 --subscription {{subscription_id}}`
    Verify: `az containerapp show -n orders-api -g {{rg_dr}} --query "{min:properties.template.scale.minReplicas,rev:properties.latestReadyRevisionName,running:properties.runningStatus,env:properties.template.containers[0].env}" -o json --subscription {{subscription_id}}`
    Check `APP_VERSION` matches the primary (if the primary control plane is unreachable, compare with the last
-   `AppVersion` seen for `BackendRegion == "eastus2"` in `ApiProbe_CL`). Report drift, do not block on it unless the user says so.
+   `AppVersion` seen for `BackendRegion == "eastus2"` in `ApiProbe_CL`). **Drift blocks the failover** (same rule as
+   `dr-readiness` check 3, scenario S04): if `APP_VERSION` or the image differs, **stop before step 3 (DNS swap)**, report
+   both values and the DR revision, and offer two options:
+   (a) align DR first — `az containerapp update -n orders-api -g {{rg_dr}} --set-env-vars APP_VERSION=<primary version> --subscription {{subscription_id}}` (needs approval), then re-check; or
+   (b) the human replies explicitly `accept drift <DR version>` to fail over onto the older version.
+   Only (b) lets you continue with drift; quote the acceptance (who, when, versions) in the incident report.
+   Silence, "go ahead" or approving an unrelated card is **not** acceptance.
 2. **Smoke-test the DR gateway** from the on-prem VM, bypassing DNS:
    ```
    az vm run-command invoke -g {{rg_onprem}} -n {{onprem_vm_name}} --command-id RunShellScript --subscription {{subscription_id}} --scripts "/opt/lab/smoke.sh {{apim_dr_private_ip}}"

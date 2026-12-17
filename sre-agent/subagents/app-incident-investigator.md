@@ -63,7 +63,8 @@ belongs to the DR agent. Never propose a regional failover yourself. Every `az` 
 
 ## Application identity (app registration) failures — `app-lab-client-*`
 
-Alerts `app-lab-client-auth-failures` (Sev2, ≥50% of client-app runs failed in 5 min) and
+Alerts `app-lab-client-auth-failures` (Sev2, ≥3 and ≥50% of client-app runs in 5 min failed on a credential error:
+`keyvault`/`token` 4xx or `api` 401/403; connectivity failures such as `Status 0`, 5xx and 429 do not count) and
 `app-lab-client-secret-expiring` (Sev3, Key Vault secret expires in ≤14 days) are tagged `regionRole=global` and their
 description starts with `[global]`. They come from the **client-app probe** on `{{onprem_vm_name}}`: every 30 s it reads
 the **latest** version of Key Vault secret `{{client_secret_kv_name}}` in `{{key_vault_name}}` (VM managed identity),

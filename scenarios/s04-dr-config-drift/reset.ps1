@@ -16,7 +16,11 @@ Write-ScenarioBanner -Id 'S04' -Title 'DR configuration drift' -Action 'reset' -
 $primary = Get-AcaEnvValue $o['rg_primary'] $app 'APP_VERSION'
 $dr = Get-AcaEnvValue $o['rg_dr'] $app 'APP_VERSION'
 if (-not $primary) { throw 'Primary APP_VERSION not found.' }
-if ($primary -eq $dr) { Write-Ok "DR already matches primary ($primary)"; return }
+if ($primary -eq $dr) {
+  Set-ScenarioState 'S04' @{ resetAt = (Get-Date).ToUniversalTime().ToString('o') }
+  Write-Ok "DR already matches primary ($primary)"
+  return
+}
 if ($WhatIf) { Write-Info "WhatIf: az containerapp update -n $app -g $($o['rg_dr']) --set-env-vars APP_VERSION=$primary"; return }
 Invoke-Az @('containerapp', 'update', '-g', $o['rg_dr'], '-n', $app, '--set-env-vars', "APP_VERSION=$primary") | Out-Null
 Set-ScenarioState 'S04' @{ resetAt = (Get-Date).ToUniversalTime().ToString('o') }
