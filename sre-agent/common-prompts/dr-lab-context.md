@@ -93,7 +93,8 @@ regional event, record that as a signal (East US 2 may be down) and continue alo
   alerts or probe connection failures say otherwise) and takes no action. The backend fault switches `FAULT_ERROR_RATE`
   and `FAULT_LATENCY_MS` (env vars on `orders-api`) are lab fault injection, never part of a good release.
 - **Global identity** alert rules (in `{{rg_global}}`, tag `regionRole=global`, description prefixed `[global]`, from the
-  `client-app` probe): `app-lab-client-auth-failures` (Sev2, ≥50% of client-app runs failed in 5 min) and
+  `client-app` probe): `app-lab-client-auth-failures` (Sev2, ≥3 and ≥50% of client-app runs in 5 min rejected on a
+  credential error: `keyvault`/`token` 4xx or `api` 401/403; `Status 0`/5xx/429 connectivity failures excluded) and
   `app-lab-client-secret-expiring` (Sev3, `SecretExpiresInDays` ≤ 14). Owned by `{{sre_ops_agent_name}}` (same response
   plan `app-lab-inregion`). Entra ID is global and both gateways validate the same tokens, so **failover never helps**:
   the fix is a Key Vault secret rollback or a proper credential rotation. The DR agent ignores them and is never paged.

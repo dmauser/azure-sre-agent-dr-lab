@@ -463,7 +463,7 @@ Global.
 | `app-lab-orders-throttled-<eus2\|cus>` | Log search (same) | `>= 10` responses with `429` | Sev3 |
 | `app-lab-orders-restarts-<eus2\|cus>` | Metric (`orders-api` Container App) | `RestartCount` (max) `> 2` in 15 min: a replica is crash-looping | Sev3 |
 | `app-lab-orders-replicas-eus2` | Metric (primary `orders-api` Container App) | `Replicas` (max) `< 1` for 15 min: below the configured floor. Primary only — the DR copy is pilot light (min 0) by design | Sev3 |
-| `app-lab-client-auth-failures` | Log search (`ApiProbe_CL`, `Target = client-app`) | `>= 50 %` of client-app runs `!= 200` in 5 min (every 1 min); result carries `AuthStage` and an `Error` sample | Sev2 |
+| `app-lab-client-auth-failures` | Log search (`ApiProbe_CL`, `Target = client-app`) | ≥ 3 and ≥ 50 % of client-app runs in 5 min rejected on a credential error (`keyvault`/`token` 4xx except 429, `api` 401/403; `Status 0`/5xx excluded), every 1 min; result carries `AuthStage` and an `Error` sample | Sev2 |
 | `app-lab-client-secret-expiring` | Log search (same) | `min(SecretExpiresInDays) <= 14` over 15 min (every 5 min), `-1` ignored | Sev3 |
 
 The six log-search `app-lab-*` rules (three per region, in `rg-drlab-global`, tag `owner = sre-ops`) filter on

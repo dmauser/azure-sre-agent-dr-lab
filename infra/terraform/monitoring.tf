@@ -360,12 +360,15 @@ locals {
       severity    = 2
       frequency   = "PT1M"
       window      = "PT5M"
-      description = "The orders-client app registration cannot call the Orders API: at least half of the client-app probe runs in 5 minutes failed. AuthStage shows where: keyvault (secret unreadable), token (Entra rejected the client - e.g. AADSTS7000215 invalid secret, AADSTS7000222 expired secret) or api (token accepted by Entra but rejected by API Management validate-jwt, e.g. Orders.Read role removed). Identity is global: the DR region would fail identically, so never fail over - fix the credential (roll back the bad Key Vault version or rotate the secret) or the role assignment."
-      query       = <<-KQL
+      description = "The orders-client app registration is being rejected: at least 3 client-app probe runs in 5 minutes (and at least half of them) failed on a CREDENTIAL error. AuthStage shows where: keyvault (secret unreadable - 4xx from Key Vault), token (Entra rejected the client - e.g. AADSTS7000215 invalid secret, AADSTS7000222 expired secret) or api (401/403 from API Management validate-jwt, e.g. Orders.Read role removed). Connectivity failures (Status 0 timeouts, 5xx, 429) are NOT counted - those are regional and belong to the dr-lab-api-unreachable-* alerts. Identity is global: the DR region would fail identically, so never fail over - fix the credential (roll back the bad Key Vault version or rotate the secret) or the role assignment."
+      # Credential failures only: keyvault/token 4xx (except 429) and api 401/403. A regional outage
+      # makes the api stage time out (Status 0) and must not raise a false identity incident.
+      query = <<-KQL
         ApiProbe_CL
         | where Target == "client-app"
-        | summarize Total = count(), Failures = countif(Status != 200), Stage = take_anyif(AuthStage, Status != 200), Error = take_anyif(Error, Status != 200)
-        | where Total > 0 and todouble(Failures) / Total >= 0.5
+        | extend CredFailure = case(AuthStage == "api", Status in (401, 403), AuthStage in ("keyvault", "token"), Status between (400 .. 499) and Status != 429, false)
+        | summarize Total = count(), Failures = countif(CredFailure), Stage = take_anyif(AuthStage, CredFailure), Error = take_anyif(Error, CredFailure)
+        | where Failures >= 3 and todouble(Failures) / Total >= 0.5
       KQL
     }
     "client-secret-expiring" = {

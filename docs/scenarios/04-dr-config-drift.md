@@ -103,8 +103,10 @@ ApiProbe_CL
 3. Proposes (Review mode) aligning DR:
    `az containerapp update -n orders-api -g rg-drlab-dr-cus --set-env-vars APP_VERSION=1.0.0`
    — in production: redeploy the same image digest via the pipeline rather than patching the app.
-4. If a failover is requested while drift exists (S04 + S01), `regional-failover` **warns before the DNS swap** and
-   asks for explicit acceptance or alignment first.
+4. If a failover is requested while drift exists (S04 + S01), `regional-failover` **stops before the DNS swap**. It
+   continues only after DR is aligned, or after the human replies explicitly `accept drift <DR version>`. The
+   acceptance (who, when, both versions) is quoted in the incident report. `dr-readiness` and `regional-failover`
+   apply the same rule: drift = NOT READY.
 
 ### Expected agent output (illustrative)
 

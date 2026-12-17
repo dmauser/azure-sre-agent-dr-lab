@@ -119,7 +119,8 @@ instead of triggering a regional failover.
 - Alerts `app-lab-*` (5xx ratio, p95 latency, 429s per region, from `ApiManagementGatewayLogs`; plus orders-api
   `RestartCount` per region and primary `Replicas` below its floor, Container Apps metrics, all Sev3 except 5xx Sev2) →
   Azure Monitor incident platform of `sre-ops-eus2` (response plan `app-lab-inregion`). The DR agent ignores them.
-- Global identity alerts `app-lab-client-auth-failures` (Sev2, ≥50% client-app failures in 5 min) and
+- Global identity alerts `app-lab-client-auth-failures` (Sev2, ≥3 and ≥50% client-app runs in 5 min rejected on a credential error;
+  `Status 0`/5xx/429 connectivity failures excluded) and
   `app-lab-client-secret-expiring` (Sev3, ≤14 days left), tagged `regionRole=global`, from the client-app probe → same
   ops response plan. The `dr-lab-api-unreachable-*` alerts filter `Target` `internal`/`internet`, so identity failures
   never trip a DR alert.

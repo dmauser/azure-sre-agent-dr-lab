@@ -235,7 +235,7 @@ the classification hint before it opens a query.
 
 | Alert | Severity | Evaluated | Condition over `ApiProbe_CL | where Target == "client-app"` |
 |---|---|---|---|
-| **`app-lab-client-auth-failures`** | **Sev2** | every 1 min over 5 min | `Failures (Status != 200) / Total >= 50 %` — the result carries the failing `AuthStage` and an `Error` sample |
+| **`app-lab-client-auth-failures`** | **Sev2** | every 1 min over 5 min | `Failures >= 3` and `Failures / Total >= 50 %`, where a failure is a **credential** rejection: `AuthStage` `keyvault` or `token` with a 4xx status (except 429), or `api` with 401/403. Connectivity failures (`Status 0` timeouts, 5xx, 429) are excluded: a regional outage must not raise a false identity incident. The result carries the failing `AuthStage` and an `Error` sample |
 | **`app-lab-client-secret-expiring`** | **Sev3** | every 5 min over 15 min | `min(SecretExpiresInDays) <= 14` (rows with `-1` ignored) |
 
 Both auto-mitigate and are picked up by the ops agent's response plan `app-lab-inregion` (titles containing
