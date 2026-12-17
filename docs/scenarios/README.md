@@ -48,6 +48,9 @@ the secret from Key Vault, mints a **fresh** client-credentials token from Entra
 
 ## How the scenarios are built
 
+<details open>
+<summary><b>Diagram: How the scenarios are built</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart LR
   subgraph Inject
@@ -83,8 +86,13 @@ flowchart LR
   RT --> DR
 ```
 
+</details>
+
 The in-region scenarios use a separate signal chain — APIM gateway logs instead of probes, and `app-lab-*` instead of
 `dr-lab-*`:
+
+<details open>
+<summary><b>Diagram: How the scenarios are built</b> (click to collapse/expand)</summary>
 
 ```mermaid
 flowchart LR
@@ -110,8 +118,13 @@ flowchart LR
   OPS -.A2A read-only: regional?.-> DRA[sre-dr-cus]
 ```
 
+</details>
+
 The global scenario has its own probe and its own two alerts; they match the same `app-lab-inregion` response plan
 (title contains `app-lab-`), so the ops agent investigates them too:
+
+<details open>
+<summary><b>Diagram: How the scenarios are built</b> (click to collapse/expand)</summary>
 
 ```mermaid
 flowchart LR
@@ -124,6 +137,8 @@ flowchart LR
   AP --> C2[app-lab-client-secret-expiring Sev3]
   C1 & C2 --> OPS2[sre-ops-eus2<br/>→ app-incident-investigator<br/>verdict: global identity, no failover]
 ```
+
+</details>
 
 ## Common commands
 

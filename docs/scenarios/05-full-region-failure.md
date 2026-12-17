@@ -41,6 +41,9 @@ before it chases an application cause (the S06/S07 deconfliction pattern); in S0
 
 ![Architecture](../images/architecture.svg)
 
+<details open>
+<summary><b>Diagram: Architecture involved</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart TB
   subgraph OnPrem["On-prem (West US 3)"]
@@ -68,9 +71,14 @@ flowchart TB
   classDef down fill:#fdd,stroke:#c00,stroke-dasharray:4
 ```
 
+</details>
+
 ### Agent handoff
 
 ![SRE Agent topology](../images/sre-agent-topology.svg)
+
+<details open>
+<summary><b>Sequence diagram: Agent handoff</b> (click to collapse/expand)</summary>
 
 ```mermaid
 sequenceDiagram
@@ -92,6 +100,8 @@ sequenceDiagram
   DR->>DR: scale DR → on-prem smoke test (RESULT PASS) → DNS swap (Front Door already on agw-cus)
   DR->>H: failover report, comms draft, failback criteria
 ```
+
+</details>
 
 ---
 
@@ -131,7 +141,11 @@ real, inject with `-OpsAgentDown`:
 ## Expected alerts
 
 `dr-lab-service-health-eastus2` (1–3 min), `dr-lab-api-unreachable-internal` (2–5 min),
-`dr-lab-internet-origin-degraded` (3–6 min) — merged into one `sre-dr-cus` incident thread.
+`dr-lab-internet-origin-degraded` (3–6 min). Each rule opens its **own** `sre-dr-cus` thread (the reinvestigation
+cooldown merges only re-fires of the same rule). The `regional-failover` subagent elects one owner from live alert
+state (Step 0: internal-unreachable outranks internet, which outranks Service Health), so only the
+`dr-lab-api-unreachable-internal` thread runs the runbook and raises approvals; the other threads post a short
+"correlated, no action" note.
 
 ---
 

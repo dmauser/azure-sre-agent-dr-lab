@@ -28,6 +28,9 @@ and swap DNS. That someone is the DR agent, with a human approving.
 
 ## Architecture involved
 
+<details open>
+<summary><b>Diagram: Architecture involved</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart LR
   CH[Chaos Studio experiment<br/>NSG fault, 30 min] -->|deny 10.0.0.0/16, 10.10.6.0/24| NSG[nsg-drlab-apim-eus2]
@@ -42,9 +45,14 @@ flowchart LR
   DR -->|approved| RB[warm DR · smoke test · DNS swap]
 ```
 
+</details>
+
 ### Failover sequence
 
 ![Failover and failback sequence](../images/failover-sequence.svg)
+
+<details open>
+<summary><b>Sequence diagram: Failover sequence</b> (click to collapse/expand)</summary>
 
 ```mermaid
 sequenceDiagram
@@ -67,6 +75,8 @@ sequenceDiagram
   P-->>P: internal served by Central US (≤ 30 s TTL)
   DR->>H: failover report + failback criteria
 ```
+
+</details>
 
 ---
 

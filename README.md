@@ -72,6 +72,9 @@ human-approved failover runbook, and talks to the ops agent over A2A when it is 
 
 ![Architecture](docs/images/architecture.svg)
 
+<details open>
+<summary><b>Diagram: Architecture</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart TB
   subgraph Entra["Microsoft Entra ID"]
@@ -126,12 +129,17 @@ flowchart TB
   DRA -->|approved runbook| PDNS & ACA2 & AFD
 ```
 
+</details>
+
 More diagrams (internet and internal request flows, failover/failback, the agent topology) are in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Rendered versions:
 [internet flow](docs/images/internet-flow.svg) · [failover sequence](docs/images/failover-sequence.svg) ·
 [SRE agent topology](docs/images/sre-agent-topology.svg).
 
 ### Request flows
+
+<details open>
+<summary><b>Sequence diagram: Request flows</b> (click to collapse/expand)</summary>
 
 ```mermaid
 sequenceDiagram
@@ -149,6 +157,11 @@ sequenceDiagram
   B-->>OC: 200 + x-apim-region / x-backend-region
 ```
 
+</details>
+
+<details open>
+<summary><b>Sequence diagram: Request flows</b> (click to collapse/expand)</summary>
+
 ```mermaid
 sequenceDiagram
   participant IC as Internet client
@@ -165,7 +178,12 @@ sequenceDiagram
   B-->>IC: 200
 ```
 
+</details>
+
 ### Failover and failback at a glance
+
+<details open>
+<summary><b>Diagram: Failover and failback at a glance</b> (click to collapse/expand)</summary>
 
 ```mermaid
 flowchart LR
@@ -181,6 +199,8 @@ flowchart LR
   V --> H{Primary healthy 15 min?}
   H -- yes, approved --> FB[Failback: DNS → primary,<br/>DR → 0]
 ```
+
+</details>
 
 The Scenario Controller's manual failover button (fallback only) enforces the same gates in code - drift, ready
 replica, authenticated IP-pinned smoke test, conditional DNS update and verified client recovery - and reports

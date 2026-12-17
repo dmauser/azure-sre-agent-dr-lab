@@ -34,6 +34,9 @@ how traffic, telemetry and the two Azure SRE Agents behave when the primary regi
 
 ## Component topology
 
+<details open>
+<summary><b>Diagram: Component topology</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart LR
   subgraph ONPREM["Simulated on-premises · West US 3 · rg-drlab-onprem"]
@@ -91,6 +94,8 @@ flowchart LR
   VM -. "client-credentials token" .-> ENTRA
 ```
 
+</details>
+
 The hand-drawn version of this diagram is [images/architecture.svg](images/architecture.svg).
 
 ### Resource groups
@@ -132,6 +137,9 @@ standing in for ExpressRoute or VPN. The regional VNets are **not** peered to ea
 
 ### Internal (on-premises) path
 
+<details open>
+<summary><b>Sequence diagram: Internal (on-premises) path</b> (click to collapse/expand)</summary>
+
 ```mermaid
 sequenceDiagram
   autonumber
@@ -159,9 +167,14 @@ sequenceDiagram
   P->>P: append row to ApiProbe_CL (Target=internal, ResolvedIp, Status, LatencyMs …)
 ```
 
+</details>
+
 ### Internet path
 
 ![Internet flow](images/internet-flow.svg)
+
+<details open>
+<summary><b>Sequence diagram: Internet path</b> (click to collapse/expand)</summary>
 
 ```mermaid
 sequenceDiagram
@@ -191,6 +204,8 @@ sequenceDiagram
     A2-->>U: 200, x-apim-region: Central US
   end
 ```
+
+</details>
 
 Front Door's health-probe sample size is 4 with 2 successes required, so a dead primary gateway **or backend** is
 detected in roughly 30–60 seconds. Failback is automatic too: once `agw-eus2` probes healthy again, Front Door sends
@@ -231,6 +246,9 @@ With region-pinned writable data, pin deliberately with `failover.ps1 -ForceFron
 flag that makes the primary's `/health/deep` return 503) and plan for the propagation delay. Terraform ignores `enabled`
 on the origins (`ignore_changes = [enabled]`), so an apply does not undo a manual pin.
 
+<details open>
+<summary><b>Diagram: Failover and failback</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart TD
   A([Alert dr-lab-* / P1 trigger / chat]) --> B{Internal probe failing<br/>in East US 2?}
@@ -254,7 +272,12 @@ flowchart TD
   G1 --> G2[DR min replicas → 0 · demote APIM if promoted]
 ```
 
+</details>
+
 ### Internal failover, step by step
+
+<details open>
+<summary><b>Sequence diagram: Internal failover, step by step</b> (click to collapse/expand)</summary>
 
 ```mermaid
 sequenceDiagram
@@ -280,6 +303,8 @@ sequenceDiagram
   DR->>F: read origin health (no change: priority routing already serves agw-cus)
   DR->>H: report (timeline, actions, failback criteria)
 ```
+
+</details>
 
 Failback is the same sequence in reverse (DNS first, then DR back to 0 replicas) and is only proposed after the primary
 has been healthy for 15 minutes; Front Door has already returned internet traffic by itself. `scripts\failover.ps1` and
@@ -312,6 +337,9 @@ user-assigned identity, the alert rules it subscribes to, the Log Analytics work
 changes are all outside East US 2. The triggers of the two agents never overlap, so the same alert never starts
 two investigations.
 
+<details open>
+<summary><b>Sequence diagram: Azure SRE Agent placement and A2A</b> (click to collapse/expand)</summary>
+
 ```mermaid
 sequenceDiagram
   autonumber
@@ -336,6 +364,8 @@ sequenceDiagram
   DR->>H: Mitigated: internal + internet served by Central US
   Note over DR,OPS: Normal times: OPS asks DR "is this regional?" via the dr-status handler (read-only)
 ```
+
+</details>
 
 A2A rules: the receiving agent decides which subagent handles incoming requests (`dr-status` is read-only), the
 caller gets the `RemoteAgent` tool, requests are one hop only, and incoming A2A work never performs writes. A2A
@@ -368,6 +398,9 @@ Why the boundary holds by construction:
   before proposing a fix. If the answer is **yes** — e.g. latency turned into unreachability (S07 escalation
   variant) — it stops app troubleshooting and leaves the incident to the DR agent.
 
+<details open>
+<summary><b>Diagram: In-region vs regional incidents</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart TB
   SIG{What is failing?}
@@ -380,6 +413,8 @@ flowchart TB
   OPS -->|YES| HAND[Stop, hand off to DR]
   DRA --> FO[Propose failover runbook]
 ```
+
+</details>
 
 Failing over for an in-region problem is the expensive wrong answer: it spends the DR posture and an hours-long
 failback on something a one-line rollback fixes — and if the same release or configuration is in both regions, it does
@@ -516,7 +551,9 @@ running `orders-api` revision and `APP_VERSION`, replicas and restarts, `app-lab
 posture from Resource Graph. See [WORKBOOK.md](WORKBOOK.md).
 
 The DR agent's Azure Monitor incident platform picks up every fired `dr-lab-*` Sev1/Sev2 alert through the response
-plan `dr-lab-regional` (title contains `dr-lab-`), handled by `regional-failover`. The ops agent picks up `app-lab-*`
+plan `dr-lab-regional` (title contains `dr-lab-`), handled by `regional-failover`. Each alert rule opens its own
+thread (the merge window only joins re-fires of the same rule); the subagent's Step 0 elects one owner per regional
+event from live alert state so only one thread runs the runbook. The ops agent picks up `app-lab-*`
 Sev2/Sev3 alerts through the response plan `app-lab-inregion` (title contains `app-lab-`, Review mode, one automated
 investigation attempt, 1-hour merge window), handled by `app-incident-investigator`. Both plans are defined in
 [`sre-agent/incident-filters.json`](../sre-agent/incident-filters.json).

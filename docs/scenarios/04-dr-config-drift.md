@@ -26,6 +26,9 @@ treats version drift as a **blocker** that must be resolved before (or explicitl
 
 ## Architecture involved
 
+<details open>
+<summary><b>Diagram: Architecture involved</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart LR
   INJ[inject.ps1] -->|APP_VERSION=0.9.0-stale| ACA2[orders-api · Central US]
@@ -39,6 +42,8 @@ flowchart LR
   DR --> R[Readiness report<br/>NOT READY · blocker: version drift]
   R -.during S01/S05.-> FO[regional-failover warns before DNS swap]
 ```
+
+</details>
 
 ---
 

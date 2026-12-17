@@ -39,6 +39,9 @@ The split mirrors how a real organisation works: application teams own app incid
 regional decisions. The DR agent must keep working when the primary region — including the ops agent itself — is
 gone (scenario S05).
 
+<details open>
+<summary><b>Diagram: The two agents</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart LR
     subgraph EUS2["East US 2 (primary)"]
@@ -56,6 +59,8 @@ flowchart LR
     CHAT["Engineer (chat)"] --> OPS
     CHAT --> DR
 ```
+
+</details>
 
 ## What the deployment creates
 
@@ -134,6 +139,9 @@ configure script replaces with the values from `outputs.tf`. Edit the markdown a
 
 ## 2. How an alert becomes an investigation
 
+<details open>
+<summary><b>Sequence diagram: 2. How an alert becomes an investigation</b> (click to collapse/expand)</summary>
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -156,6 +164,8 @@ sequenceDiagram
     SA->>LAW: verify probe now 200 from Central US
     SA-->>ENG: incident report
 ```
+
+</details>
 
 Alert rules (all in `rg-drlab-global`):
 
@@ -186,7 +196,10 @@ workspace binding).
 - Keep **one** automated attempt per incident: regional alerts fire in bursts and every investigation consumes AAU.
 - **Alert reinvestigation cooldown** (`mergeEnabled` / `mergeWindowHours`, portal: *Incident response plan →
   Alert reinvestigation cooldown*): alerts matching the plan within the window of an investigation's **start** are
-  merged into it instead of starting a new one. The portal default is **3 h**, which silently swallows a scenario
+  merged into it instead of starting a new one. This applies to re-fires of the **same alert rule** only:
+  different `dr-lab-*` rules (for example Service Health and internal-unreachable in S05) each open their own thread.
+  The `regional-failover` subagent prevents duplicate actions itself (Step 0: one owner elected from live alert state;
+  the other threads correlate read-only). The portal default is **3 h**, which silently swallows a scenario
   re-run (the alert fires, no new investigation starts). The lab sets **1 h**: wait at least an hour after the
   previous investigation started before re-running a scenario, or temporarily set `"mergeEnabled": false` and
   re-run `configure-sre-agent.ps1 -Agent dr`.

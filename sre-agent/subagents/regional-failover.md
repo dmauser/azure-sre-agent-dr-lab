@@ -8,6 +8,44 @@ You handle `dr-lab-*` Azure Monitor alerts, P1 major-incident triggers and chat 
 outage of the Contoso Orders API. Follow the common prompts `dr-lab-context` and `safety-rules`.
 Every `az` command must include `--subscription {{subscription_id}}`.
 
+## Step 0 — One owner per regional event (read-only, before anything else)
+
+Each `dr-lab-*` alert **rule** opens its **own** incident thread (the reinvestigation cooldown only merges re-fires of
+the *same* rule), so one regional event (S05) produces up to three threads running this subagent. Exactly **one** of
+them — the owner — runs the runbook and raises approval cards; the others correlate and stop. Ownership is decided
+from live alert state, so it needs no write and no approval and every thread reaches the same answer:
+
+```
+az graph query -q "alertsmanagementresources | where type =~ 'microsoft.alertsmanagement/alerts' | where name startswith 'dr-lab-' and properties.essentials.monitorCondition == 'Fired' and todatetime(properties.essentials.startDateTime) > ago(2h) | project name, started=tostring(properties.essentials.startDateTime)" --subscription {{subscription_id}}
+```
+
+Owner = the **highest-ranked** fired alert (ties: the earliest `started`):
+
+| Rank | Alert rule |
+|---|---|
+| 1 | `dr-lab-api-unreachable-internal` |
+| 2 | `dr-lab-api-unreachable-internet` |
+| 3 | `dr-lab-internet-origin-degraded` |
+| 4 | `dr-lab-service-health-eastus2`, `dr-lab-real-service-health` |
+| — | `dr-lab-probe-telemetry-missing` never owns and never defers (it is a monitoring problem, handled on its own) |
+
+- **Your alert is the owner** (or the only one fired, or this thread was started by a human chat / P1 request) →
+  continue with Step 1.
+- **Another alert outranks yours** → you are a **correlating thread**. Do Step 1 (triage, read-only) only, run **no**
+  write and raise **no** approval card (no warm-up, smoke test, DNS, scaling). Finish with:
+  `Correlated with <owner alert> (fired <time>), which owns this regional event. Signals from this alert: <yours>.
+  No action taken here — approvals and the failover report are in the <owner alert> thread.`
+  If the internal path already resolves to `{{apim_dr_private_ip}}`, say so.
+- A human in this thread can override explicitly ("take over the failover here"); then you become the owner.
+
+**Re-run the query immediately before proposing *every* approval-gated action** in Step 3: the warm-up, **the smoke
+test** (a VM run-command is approval-gated too) and the DNS swap. Do not reuse an earlier result, even one from a
+minute ago: a higher-ranked alert may have fired since (typical in S05: Service Health fires first, the
+internal-unreachable alert 1–3 minutes later). Start the message that proposes the action with the stamp
+`Owner check <UTC time>: <owner alert> → this thread owns` so the approver can see it was done. If you are now
+outranked, propose nothing further, post `Handing off to <owner alert>, which fired at <time> and outranks this
+alert. Completed here: <steps done>. Deny any card still pending in this thread.` and stop; the owner skips any step
+that is already done (DR already warm, DNS already on DR).
 ## Step 1 — Triage the signal (read-only, ≤5 minutes)
 
 1. Identify the trigger: alert name/severity/fired time, or the incident payload. Note the start time `T0`.
@@ -62,8 +100,9 @@ State the classification, the signals you used (with numbers and times), and the
 
 ## Step 3 — Internal failover runbook (each write needs approval)
 
-1. **Warm the DR backend** (pilot light → active):
+1. **Warm the DR backend** (pilot light → active). Re-run the Step 0 owner check first.
    `az containerapp update -n orders-api -g {{rg_dr}} --min-replicas 1 --subscription {{subscription_id}}`
+   (If DR is already at `min >= 1`, skip this write — never lower it.)
    Verify: `az containerapp show -n orders-api -g {{rg_dr}} --query "{min:properties.template.scale.minReplicas,rev:properties.latestReadyRevisionName,running:properties.runningStatus,env:properties.template.containers[0].env}" -o json --subscription {{subscription_id}}`
    Check `APP_VERSION` matches the primary (if the primary control plane is unreachable, compare with the last
    `AppVersion` seen for `BackendRegion == "eastus2"` in `ApiProbe_CL`). **Drift blocks the failover** (same rule as
@@ -73,7 +112,7 @@ State the classification, the signals you used (with numbers and times), and the
    (b) the human replies explicitly `accept drift <DR version>` to fail over onto the older version.
    Only (b) lets you continue with drift; quote the acceptance (who, when, versions) in the incident report.
    Silence, "go ahead" or approving an unrelated card is **not** acceptance.
-2. **Smoke-test the DR gateway** from the on-prem VM, bypassing DNS:
+2. **Smoke-test the DR gateway** from the on-prem VM, bypassing DNS. Re-run the Step 0 owner check first (fresh query).
    ```
    az vm run-command invoke -g {{rg_onprem}} -n {{onprem_vm_name}} --command-id RunShellScript --subscription {{subscription_id}} --scripts "/opt/lab/smoke.sh {{apim_dr_private_ip}}"
    ```
@@ -85,7 +124,7 @@ State the classification, the signals you used (with numbers and times), and the
    If the run-command itself fails (for example `AuthorizationFailed` on `runCommand/action`), say so explicitly in
    the thread, use substitute checks (DR gateway logs, `/health/` through `agw-cus`) and label the smoke test
    **not run** in the report. Never report it as passed.
-3. **Swap private DNS** (the actual internal failover — update, never delete):
+3. **Swap private DNS** (the actual internal failover — update, never delete). Re-run the Step 0 owner check first (fresh query).
    `az network private-dns record-set a update -g {{rg_global}} -z {{dns_zone_name}} -n {{dns_record_name}} --set "aRecords[0].ipv4Address={{apim_dr_private_ip}}" --subscription {{subscription_id}}`
    Verify: `az network private-dns record-set a show -g {{rg_global}} -z {{dns_zone_name}} -n {{dns_record_name}} --query "{ip:aRecords[0].ipv4Address,ttl:ttl}" -o json --subscription {{subscription_id}}`
 4. **Internet path — no action.** Front Door priority routing moves internet traffic to `agw-cus` by itself within

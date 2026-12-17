@@ -47,6 +47,9 @@ public container images (see L11).
 
 ## Network security
 
+<details open>
+<summary><b>Diagram: Network security</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart LR
   subgraph Internet
@@ -73,6 +76,8 @@ flowchart LR
   AGW2 -- HTTPS --> APIM2 --> ACA2
   VM -- "HTTPS via peering" --> APIM1 & APIM2
 ```
+
+</details>
 
 | Control | Where | Notes |
 |---|---|---|

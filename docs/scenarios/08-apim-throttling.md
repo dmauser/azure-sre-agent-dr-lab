@@ -45,6 +45,9 @@ misbehaving → ops agent, fix in place. See [ARCHITECTURE.md](../ARCHITECTURE.m
 
 ## Architecture involved
 
+<details open>
+<summary><b>Diagram: Architecture involved</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart LR
   INJ[inject.ps1] -->|ARM PUT operation policy<br/>not in Terraform| POL[getOrder policy<br/>rate-limit-by-key 5/60s · key = client IP]
@@ -59,6 +62,11 @@ flowchart LR
   OPS -->|proposes, human approves| DEL[DELETE operation policy]
   APIM2[APIM Central US] -.no policy.- TF
 ```
+
+</details>
+
+<details open>
+<summary><b>Sequence diagram: Architecture involved</b> (click to collapse/expand)</summary>
 
 ```mermaid
 sequenceDiagram
@@ -80,6 +88,8 @@ sequenceDiagram
   OPS->>G: DELETE operation policy (If-Match: *)
   OPS->>H: verify: 429 = 0, alert auto-resolves; recommend codifying limits in Terraform if needed
 ```
+
+</details>
 
 ---
 

@@ -101,6 +101,9 @@ can never trip a DR alert.
 
 The token flow, and where each mode breaks it:
 
+<details open>
+<summary><b>Diagram: Architecture involved</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart LR
   subgraph OnPrem["vm-drlab-onprem · client-probe.timer (30 s)"]
@@ -134,7 +137,12 @@ flowchart LR
   classDef idea fill:#eeeeee,stroke:#888,stroke-dasharray:4 3,color:#000
 ```
 
+</details>
+
 The incident:
+
+<details open>
+<summary><b>Sequence diagram: Architecture involved</b> (click to collapse/expand)</summary>
 
 ```mermaid
 sequenceDiagram
@@ -163,6 +171,8 @@ sequenceDiagram
   H-->>OPS: approve (or run reset.ps1)
   Note over DR: No dr-lab-* alert, no failover proposal
 ```
+
+</details>
 
 ---
 
