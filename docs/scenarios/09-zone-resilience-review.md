@@ -38,6 +38,9 @@ that a future zone event stays an in-region problem (ops agent, no customer impa
 
 ## Architecture involved
 
+<details open>
+<summary><b>Diagram: Architecture involved</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart TB
   subgraph EUS2["East US 2 — three availability zones"]
@@ -55,6 +58,11 @@ flowchart TB
   OPS -.-> REP[Per-component report:<br/>survives zone loss? · fix · cost · recreation?]
 ```
 
+</details>
+
+<details open>
+<summary><b>Sequence diagram: Architecture involved</b> (click to collapse/expand)</summary>
+
 ```mermaid
 sequenceDiagram
   autonumber
@@ -68,6 +76,8 @@ sequenceDiagram
   OPS->>ARM: Probe VM (zones)
   OPS->>U: Table per component · gaps · fix · monthly cost delta · recreation needed?
 ```
+
+</details>
 
 ---
 

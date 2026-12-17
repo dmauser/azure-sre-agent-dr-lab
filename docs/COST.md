@@ -36,6 +36,9 @@ Three items make up ~77 % of the monthly total:
 | **2 DNS Private Resolver inbound endpoints** ($180 each) | **$360** | On-prem resolution of `api.contoso.internal` in both regions | Fixed monthly fee regardless of queries |
 | **2 Application Gateways Standard_v2** (fixed + CUs) | **$337** | Internet path: Front Door → AGW → internal APIM | Fixed $0.20/h (eus2) and $0.246/h (cus) even at 0 capacity units |
 
+<details open>
+<summary><b>Diagram: Top cost drivers</b> (click to collapse/expand)</summary>
+
 ```mermaid
 pie showData
     title Monthly cost (USD, 24x7)
@@ -48,6 +51,8 @@ pie showData
     "Front Door" : 35
     "Other (VM, ACA, IPs, DNS, chaos)" : 69
 ```
+
+</details>
 
 ## Component breakdown
 

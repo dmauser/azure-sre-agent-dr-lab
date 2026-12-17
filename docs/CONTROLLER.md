@@ -60,6 +60,9 @@ From top to bottom:
 
 ## Architecture
 
+<details open>
+<summary><b>Diagram: Architecture</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart LR
     user([Presenter / audience<br/>browser]) -->|HTTPS| auth[Container Apps<br/>built-in auth<br/>Microsoft Entra ID]
@@ -75,6 +78,8 @@ flowchart LR
     app -->|threads, HTTP trigger| sre[SRE Agent sre-dr-cus]
     app -->|stdout logs| law
 ```
+
+</details>
 
 - **One image.** The backend serves the built frontend from `/` and the JSON API from `/api/*`.
 - **A collector polls Azure** in the background and keeps the latest snapshot in memory, at three speeds:

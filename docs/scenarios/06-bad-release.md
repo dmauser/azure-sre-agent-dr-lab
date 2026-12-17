@@ -45,6 +45,9 @@ is *unreachable* belongs to the DR agent. See [ARCHITECTURE.md](../ARCHITECTURE.
 
 ## Architecture involved
 
+<details open>
+<summary><b>Diagram: Architecture involved</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart LR
   INJ[inject.ps1] -->|APP_VERSION=1.4.0<br/>FAULT_ERROR_RATE=0.4| ACA1[orders-api · East US 2<br/>new revision]
@@ -59,6 +62,11 @@ flowchart LR
   OPS -->|proposes, human approves| RB[rollback: revision copy<br/>or env rollback]
   AFD[Front Door /health/deep] -->|healthy| AGW1[agw-eus2]
 ```
+
+</details>
+
+<details open>
+<summary><b>Sequence diagram: Architecture involved</b> (click to collapse/expand)</summary>
 
 ```mermaid
 sequenceDiagram
@@ -83,6 +91,8 @@ sequenceDiagram
   OPS->>A: az containerapp revision copy --from-revision <previous>
   OPS->>H: verify: 5xx back to 0, alert auto-resolves
 ```
+
+</details>
 
 ---
 

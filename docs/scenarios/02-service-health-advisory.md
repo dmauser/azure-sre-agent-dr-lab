@@ -30,6 +30,9 @@ failover. Failing over on a single signal causes its own outage.
 
 ## Architecture involved
 
+<details open>
+<summary><b>Diagram: Architecture involved</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart LR
   INJ[inject.ps1] -->|Logs Ingestion API · DCE/DCR| SH[(SimulatedServiceHealth_CL)]
@@ -42,6 +45,8 @@ flowchart LR
   Q2 -->|healthy| PREP
   Q1 -->|failing| FO[Escalate to failover runbook<br/>see S01/S05]
 ```
+
+</details>
 
 ---
 

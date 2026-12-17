@@ -27,6 +27,9 @@ or Flow Designer REST step calls the same endpoint with a managed identity / app
 
 ## Architecture involved
 
+<details open>
+<summary><b>Sequence diagram: Architecture involved</b> (click to collapse/expand)</summary>
+
 ```mermaid
 sequenceDiagram
   autonumber
@@ -42,6 +45,8 @@ sequenceDiagram
   OPS-->>DR: app-level findings
   DR-->>SN: status update text + go/no-go failover recommendation
 ```
+
+</details>
 
 ---
 

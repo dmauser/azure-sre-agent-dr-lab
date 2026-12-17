@@ -45,6 +45,9 @@ command. **Decision boundary:** up-but-slow → ops agent, fix in place; unreach
 
 ## Architecture involved
 
+<details open>
+<summary><b>Diagram: Architecture involved</b> (click to collapse/expand)</summary>
+
 ```mermaid
 flowchart LR
   INJ[inject.ps1] -->|FAULT_LATENCY_MS=2000| ACA1[orders-api · East US 2<br/>new revision]
@@ -57,6 +60,11 @@ flowchart LR
   OPS -->|proposes, human approves| FIX[remove FAULT_LATENCY_MS<br/>or restart / scale out]
   AFD[Front Door /health/deep] -->|healthy, fast| AGW1[agw-eus2]
 ```
+
+</details>
+
+<details open>
+<summary><b>Sequence diagram: Architecture involved</b> (click to collapse/expand)</summary>
 
 ```mermaid
 sequenceDiagram
@@ -80,6 +88,8 @@ sequenceDiagram
   OPS->>A: az containerapp update --remove-env-vars FAULT_LATENCY_MS
   OPS->>H: verify: p95 back < 100 ms, alert auto-resolves
 ```
+
+</details>
 
 ---
 
