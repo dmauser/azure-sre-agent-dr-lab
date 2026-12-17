@@ -60,13 +60,19 @@ import {
   secretLabel,
 } from './identity.js';
 import type { ActionRecord, Snapshot } from './types.js';
+import type { DriftAcceptanceInput } from './failover-checks.js';
+import { liveFailoverDeps, manualFailover } from './failover.js';
+
+export { manualFailover } from './failover.js';
 
 type Logger = (level: ActionRecord['log'][number]['level'], message: string) => void;
-type Step = (say: Logger, snapshot: () => Snapshot | undefined, options: ActionOptions) => Promise<boolean>;
+type Step = (say: Logger, snapshot: () => Snapshot | undefined, options: ActionOptions, record: ActionRecord) => Promise<boolean>;
 
 export interface ActionOptions {
   /** Inject mode, for scenarios that declare `modes` (S10). */
   mode?: string;
+  /** Manual failover only: explicit, value-bound acceptance of observed primary/DR drift. */
+  acceptDrift?: DriftAcceptanceInput;
 }
 
 export interface ScenarioMode {
@@ -803,60 +809,8 @@ export const scenarios: ScenarioDef[] = [
 
 // ------------------------------------------------------------------ manual fallback
 
-async function waitFor(say: Logger, what: string, test: () => Promise<boolean>, timeoutMs: number, pollMs = 10_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await test()) {
-      say('ok', what);
-      return true;
-    }
-    await new Promise((r) => setTimeout(r, pollMs));
-  }
-  say('warn', `Timed out waiting: ${what}`);
-  return false;
-}
-
-export interface ManualFailoverDeps {
-  scaleDrUp: () => Promise<void>;
-  drReplicaRunning: () => Promise<boolean>;
-  dnsIp: () => Promise<string | undefined>;
-  setDnsIp: (ip: string) => Promise<void>;
-  timeoutMs?: number;
-  pollMs?: number;
-}
-
-const liveFailoverDeps: ManualFailoverDeps = {
-  scaleDrUp: () =>
-    updateAppTemplate(config.rgDr, (t) => {
-      t.scale = { ...(t.scale ?? {}), minReplicas: 1 };
-    }).then(() => undefined),
-  drReplicaRunning: async () => ((await readApp(config.rgDr))?.runningReplicas ?? 0) >= 1,
-  dnsIp: async () => (await readDns()).ip,
-  setDnsIp: (ip) => setDns(ip).then(() => undefined),
-};
-
-// The DNS swap is the cutover: never point clients at a DR backend that has no running replica.
-export async function manualFailover(say: Logger, deps: ManualFailoverDeps = liveFailoverDeps): Promise<boolean> {
-  say('info', 'MANUAL FALLBACK - the SRE agents are the primary actors for failover.');
-  await deps.scaleDrUp();
-  say('ok', 'DR orders-api minReplicas → 1');
-  const ready = await waitFor(say, 'DR orders-api replica running', deps.drReplicaRunning, deps.timeoutMs ?? 180_000, deps.pollMs);
-  if (!ready) {
-    say('error', `DR orders-api has no running replica - DNS NOT changed (${config.apiHostname} stays on its current target). Check the DR Container App, then retry.`);
-    return false;
-  }
-  if ((await deps.dnsIp()) === config.drIp) say('info', 'DNS already on DR');
-  else {
-    await deps.setDnsIp(config.drIp);
-    say('ok', `${config.apiHostname} → ${config.drIp}`);
-  }
-  say('info', 'Front Door fails over on its own health probes - no origin change (an origin toggle takes 3-20 min to apply).');
-  say('info', 'APIM DR stays on its current SKU - promote it with scripts/failover.ps1 -PromoteApim if needed.');
-  return true;
-}
-
 const manual: Record<'failover' | 'failback', Step> = {
-  failover: (say) => manualFailover(say),
+  failover: (say, snapshot, options, record) => manualFailover(say, record, options.acceptDrift, liveFailoverDeps(snapshot)),
   failback: async (say, snapshot) => {
     say('info', 'MANUAL FALLBACK - failback normally runs through the SRE Agent with approval.');
     const faults = snapshot()?.faults;
@@ -919,12 +873,13 @@ export function startAction(name: string, user: string, snapshot: () => Snapshot
   if (verb !== 'verify') noteControllerUser(user);
   running = record;
 
-  void step(say, snapshot, { mode })
+  void step(say, snapshot, { mode, ...(options.acceptDrift ? { acceptDrift: options.acceptDrift } : {}) }, record)
     .then((ok) => {
       record.ok = ok;
     })
     .catch((error: unknown) => {
       record.ok = false;
+      if (record.outcome === 'IN_PROGRESS' || record.outcome === 'CUTOVER_PENDING_VERIFICATION') record.outcome = 'FAILED';
       say('error', error instanceof Error ? error.message : String(error));
     })
     .finally(() => {

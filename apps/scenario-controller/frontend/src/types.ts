@@ -174,6 +174,41 @@ export interface Snapshot {
   errors: { source: string; message: string }[];
 }
 
+export type CheckStatus = 'pending' | 'running' | 'passed' | 'failed' | 'blocked' | 'unknown' | 'timed_out';
+export type RecoveryOutcome = 'IN_PROGRESS' | 'BLOCKED' | 'CUTOVER_PENDING_VERIFICATION' | 'RECOVERED' | 'DEGRADED' | 'FAILED';
+
+export interface ActionCheck {
+  id: string;
+  label: string;
+  status: CheckStatus;
+  detail?: string;
+  at?: string;
+}
+
+export interface DriftValues {
+  drVersion: string;
+  drImage: string;
+  primaryVersion: string;
+  primaryImage: string;
+}
+
+export interface DriftObservation extends DriftValues {
+  status: 'match' | 'drift' | 'unknown';
+  primarySource: string;
+  details: string[];
+  phrase: string;
+}
+
+export interface ActionFacts {
+  dnsChanged: boolean;
+  drWarmed: boolean;
+  cutoverAt?: string;
+  drift?: DriftObservation;
+  driftAcceptance?: { by: string; at: string; values: DriftValues };
+  internet?: string;
+  nextSteps?: string[];
+}
+
 export interface ActionRecord {
   id: string;
   action: string;
@@ -182,6 +217,9 @@ export interface ActionRecord {
   startedAt: string;
   finishedAt?: string;
   ok?: boolean;
+  outcome?: RecoveryOutcome;
+  checks?: ActionCheck[];
+  facts?: ActionFacts;
   log: { at: string; level: 'info' | 'ok' | 'warn' | 'error'; message: string }[];
 }
 

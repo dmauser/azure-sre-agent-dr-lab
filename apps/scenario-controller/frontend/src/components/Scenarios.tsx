@@ -7,7 +7,7 @@
  */
 import { useState } from 'react';
 import { api, type ManualKind, type ScenarioVerb } from '../api';
-import type { InRegionStatus, ScenarioInfo } from '../types';
+import type { ActionRecord, InRegionStatus, ScenarioInfo } from '../types';
 import { cx } from '../util';
 import { ConfirmDialog } from './ConfirmDialog';
 import { InRegionMonitor, ScenarioSignals, SecretVersions, useInRegionStatus, ZonePosture } from './InRegionMonitor';
@@ -179,16 +179,19 @@ interface Pending {
   details?: string[];
   label: string;
   destructive: boolean;
+  requirePhrase?: string;
   run: () => Promise<unknown>;
 }
 
 export function Scenarios({
   scenarios,
   busy,
+  actions = [],
   onStarted,
 }: {
   scenarios: ScenarioInfo[];
   busy: boolean;
+  actions?: ActionRecord[];
   onStarted: (message: string, error?: boolean) => void;
 }) {
   const [pending, setPending] = useState<Pending | null>(null);
@@ -230,12 +233,45 @@ export function Scenarios({
         'MANUAL FALLBACK. In this lab the Azure SRE Agents are the primary actors and run this runbook with human approval. Use this only if the agents are unavailable.',
       details:
         kind === 'failover'
-          ? ['DR orders-api minReplicas 0 → 1 and wait for a ready replica', 'api.contoso.internal → DR APIM IP', 'Front Door moves internet to Central US on its own probes (no origin change)', 'APIM SKU is NOT changed (read-only here)']
+          ? [
+              'Validates the current DNS record, DR APIM and orders-api state, and APP_VERSION / image parity with primary (S04) - drift blocks here',
+              'DR orders-api minReplicas 0 → 1 and waits for a ready replica on the serving revision',
+              'Authenticated smoke test pinned to the DR APIM IP from the on-prem VM: /health, /health/deep, /orders-api/orders, regions and version',
+              'Only then: api.contoso.internal → DR APIM IP (conditional update, aborts if someone else changed it)',
+              'Verifies on-prem clients over normal DNS: resolves to DR, 3 consecutive authenticated 200s from Central US',
+              'Front Door moves internet on its own probes (no origin change); APIM SKU is NOT changed',
+            ]
           : ['Refuses while faults are still active', 'api.contoso.internal → primary APIM IP', 'Front Door returns internet automatically (re-enables agw-eus2 only if manually pinned)', 'DR orders-api minReplicas → 0'],
       label: `Manual ${kind}`,
       destructive: true,
       run: () => api.manual(kind),
     });
+
+  // Offer drift acceptance only from the latest failover that was blocked on it.
+  const lastFailover = actions.find((a) => a.action === 'manual:failover');
+  const drift = lastFailover?.outcome === 'BLOCKED' && lastFailover.facts?.drift && lastFailover.facts.drift.status !== 'match' ? lastFailover.facts.drift : undefined;
+  const askAcceptDrift = () => {
+    if (!drift) return;
+    setPending({
+      title: drift.status === 'drift' ? 'Fail over with the observed configuration drift?' : 'Fail over without confirmed primary configuration?',
+      body:
+        drift.status === 'drift'
+          ? 'Central US runs a different application version or image than East US 2, so clients would see different behaviour after cutover. Prefer cancelling and aligning DR first (S04 reset). Acceptance covers only these exact values; health and authentication checks still run.'
+          : 'The primary configuration could not be confirmed, so parity cannot be proven. Acceptance covers only these exact values; health and authentication checks still run.',
+      details: [`DR: ${drift.drVersion} · ${drift.drImage}`, `Primary: ${drift.primaryVersion} · ${drift.primaryImage} (${drift.primarySource})`, ...drift.details],
+      label: 'Manual failover (drift accepted)',
+      destructive: true,
+      requirePhrase: drift.phrase,
+      run: () =>
+        api.manual('failover', {
+          phrase: drift.phrase,
+          drVersion: drift.drVersion,
+          drImage: drift.drImage,
+          primaryVersion: drift.primaryVersion,
+          primaryImage: drift.primaryImage,
+        }),
+    });
+  };
 
   const failover = scenarios.filter((s) => s.group !== 'in-region');
   const inRegion = scenarios.filter((s) => s.group === 'in-region');
@@ -267,6 +303,17 @@ export function Scenarios({
               Fail back
             </button>
           </div>
+          {drift ? (
+            <div className="drift-gate small">
+              <strong>Last failover blocked: {drift.status === 'drift' ? 'configuration drift' : 'primary configuration unknown'}</strong>
+              <span className="mono">
+                DR {drift.drVersion} vs primary {drift.primaryVersion}
+              </span>
+              <button className="btn ghost" disabled={busy} onClick={askAcceptDrift}>
+                Accept drift…
+              </button>
+            </div>
+          ) : null}
         </article>
       </div>
       {inRegion.length ? (
@@ -291,6 +338,7 @@ export function Scenarios({
         confirmLabel={pending?.destructive ? 'Yes, run it' : 'Run'}
         destructive={pending?.destructive}
         busy={running}
+        requirePhrase={pending?.requirePhrase}
         onConfirm={confirm}
         onCancel={() => setPending(null)}
       />

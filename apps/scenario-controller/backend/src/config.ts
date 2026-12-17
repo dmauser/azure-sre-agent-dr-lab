@@ -79,6 +79,8 @@ export const config = {
   agwPrimaryNsg: setting('AGW_PRIMARY_NSG', 'agw_primary_nsg'),
 
   appName: setting('ACA_APP_NAME', 'aca_app_name', 'orders-api'),
+  /** Image both regions are deployed with (Terraform var.app_image): parity evidence when the primary ARM plane is down. */
+  expectedAppImage: setting('EXPECTED_APP_IMAGE'),
   apimApiId: setting('APIM_API_ID', undefined, 'orders-api'),
   apimThrottledOperation: setting('APIM_THROTTLED_OPERATION', undefined, 'getOrder'),
   appAlertPrefix: 'app-lab-',

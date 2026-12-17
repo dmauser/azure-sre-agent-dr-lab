@@ -1346,6 +1346,114 @@ h3 {
 .lvl-error {
   color: var(--bad);
 }
+.pill.ok {
+  color: var(--ok);
+  border-color: currentColor;
+}
+.pill.bad {
+  color: var(--bad);
+  border-color: currentColor;
+}
+
+/* manual failover readiness checklist */
+.recovery {
+  padding: 6px 10px 4px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.recovery-result {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.recovery-result.tone-ok {
+  color: var(--ok);
+}
+.recovery-result.tone-warn {
+  color: var(--warn);
+}
+.recovery-result.tone-bad {
+  color: var(--bad);
+}
+.recovery-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.recovery-checks li {
+  display: grid;
+  grid-template-columns: 18px auto 1fr;
+  gap: 6px;
+  align-items: baseline;
+}
+.chk-icon {
+  text-align: center;
+}
+.chk-detail {
+  overflow-wrap: anywhere;
+}
+.chk-pending,
+.chk-unknown {
+  color: var(--text-dim);
+}
+.chk-running {
+  color: var(--info);
+}
+.chk-passed .chk-icon {
+  color: var(--ok);
+}
+.chk-failed,
+.chk-timed_out {
+  color: var(--bad);
+}
+.chk-blocked {
+  color: var(--warn);
+}
+.recovery-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 10px;
+  margin: 8px 0 4px;
+}
+.recovery-facts dt {
+  color: var(--text-muted);
+}
+.recovery-facts dd {
+  margin: 0;
+}
+.recovery-next {
+  margin: 4px 0;
+  padding-left: 18px;
+  color: var(--warn);
+}
+.drift-gate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-sm);
+  color: var(--warn);
+}
+.modal-phrase {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.modal-phrase input {
+  font: inherit;
+  font-family: var(--mono);
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-inset);
+  color: var(--text);
+}
 
 .foot {
   margin-top: 28px;

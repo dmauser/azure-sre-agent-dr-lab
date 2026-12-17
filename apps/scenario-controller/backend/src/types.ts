@@ -176,6 +176,42 @@ export interface Snapshot {
   errors: { source: string; message: string }[];
 }
 
+export type CheckStatus = 'pending' | 'running' | 'passed' | 'failed' | 'blocked' | 'unknown' | 'timed_out';
+
+/** Structured result of a manual failover (ok stays for compatibility: ok === (outcome === 'RECOVERED')). */
+export type RecoveryOutcome = 'IN_PROGRESS' | 'BLOCKED' | 'CUTOVER_PENDING_VERIFICATION' | 'RECOVERED' | 'DEGRADED' | 'FAILED';
+
+export interface ActionCheck {
+  id: string;
+  label: string;
+  status: CheckStatus;
+  detail?: string;
+  at?: string;
+}
+
+export interface DriftObservation {
+  status: 'match' | 'drift' | 'unknown';
+  drVersion: string;
+  drImage: string;
+  primaryVersion: string;
+  primaryImage: string;
+  primarySource: string;
+  details: string[];
+  /** The exact phrase an operator must type to accept this observation. */
+  phrase: string;
+}
+
+export interface ActionFacts {
+  dnsChanged: boolean;
+  drWarmed: boolean;
+  cutoverAt?: string;
+  drift?: DriftObservation;
+  driftAcceptance?: { by: string; at: string; values: { drVersion: string; drImage: string; primaryVersion: string; primaryImage: string } };
+  /** Internet routing is independent (Front Door probes); reported, never gated on. */
+  internet?: string;
+  nextSteps?: string[];
+}
+
 export interface ActionRecord {
   id: string;
   action: string;
@@ -185,5 +221,8 @@ export interface ActionRecord {
   startedAt: string;
   finishedAt?: string;
   ok?: boolean;
+  outcome?: RecoveryOutcome;
+  checks?: ActionCheck[];
+  facts?: ActionFacts;
   log: { at: string; level: 'info' | 'ok' | 'warn' | 'error'; message: string }[];
 }

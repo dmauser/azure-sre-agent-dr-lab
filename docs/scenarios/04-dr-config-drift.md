@@ -107,6 +107,11 @@ ApiProbe_CL
    continues only after DR is aligned, or after the human replies explicitly `accept drift <DR version>`. The
    acceptance (who, when, both versions) is quoted in the incident report. `dr-readiness` and `regional-failover`
    apply the same rule: drift = NOT READY.
+5. The Scenario Controller's **Manual failover** applies the same rule ([CONTROLLER.md](../CONTROLLER.md#manual-failover-readiness-gates)):
+   it ends `BLOCKED` with DNS unchanged and shows both versions and images. Its ordinary confirmation does not accept
+   drift; **Accept drift…** requires typing `accept drift <DR version>` and is bound to the exact observed versions
+   and images (re-checked before cutover, invalid if either side changes). Health, authentication and region checks
+   still run.
 
 ### Expected agent output (illustrative)
 

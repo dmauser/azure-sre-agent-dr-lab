@@ -277,8 +277,62 @@ value; the controller derives the same value from the revision history.
 
 **Manual failover / failback** are labelled *MANUAL FALLBACK – the SRE agents are the primary actors*:
 
-- **Failover:** DR `minReplicas` to 1, DNS to the DR IP. Front Door is left to its health probes.
-- **Failback:** the reverse, and re-enables `agw-eus2` if it finds it Disabled. Failback refuses to run while East US 2 still has active faults.
+- **Failover:** a gated workflow that only moves DNS once DR is proven able to serve authenticated traffic ([below](#manual-failover-readiness-gates)). Front Door is left to its health probes.
+- **Failback:** DNS back to the primary IP, DR `minReplicas` to 0, and re-enables `agw-eus2` if it finds it Disabled. Failback refuses to run while East US 2 still has active faults. (Unchanged.)
+
+#### Manual failover readiness gates
+
+Each run shows a live checklist in the action log (`pending`, `running`, `passed`, `failed`, `blocked`, `unknown`,
+`timed_out`) and ends with a structured **outcome**. Nothing incomplete is shown as passed.
+
+| Step | Check | Stops (before DNS) when |
+|---|---|---|
+| 1 Current state | Fresh ARM reads (not the cached snapshot): DNS A record and etag, DR APIM and DR orders-api provisioning state, DR revision | The record is missing, has several IPs or an IP that is neither the primary nor the DR APIM IP. DNS already on DR: no DNS write, DR health is re-verified instead |
+| 2 Parity (S04) | DR `APP_VERSION` and container image vs primary. `REGION`, `REGION_ROLE`, `minReplicas` are ignored | Drift, or primary unknown (see below) - unless explicitly accepted |
+| 3 Warm | `minReplicas` raised to 1 only if it is 0 (never lowered, no write if already ≥ 1). Waits up to 240 s for a ready replica **on the latest revision** - an older revision that is still running does not count | Timeout or the revision fails to provision |
+| 4 Smoke | `/opt/lab/smoke.sh <DR APIM IP>` on the on-prem VM (run command), up to 3 attempts 20 s apart for transient 0/502/503/504 only. Pass needs `RESULT PASS`, `/health` 200, `/health/deep` 200, `/orders-api/orders` 200 with a real Entra token, `x-apim-region` Central US, `x-backend-region` centralus and the expected or accepted `x-app-version`. A run-command `Succeeded` with missing or failed output is a failure | Any check fails, output is missing or malformed, or the controller lacks permission |
+| 5 Revalidate | Re-reads DNS (same IP **and** etag), DR revision and version/image, and requires the smoke evidence to be under 180 s old | Anything changed |
+| 6 Cutover | `PATCH` of the `api` A record with `If-Match: <etag>`: TTL and metadata preserved, never delete/recreate. A 412 means someone else changed it - the controller stops and does not overwrite | 412 / conflict |
+| 7 Verify | Runs a fixed script on the on-prem VM: normal DNS (`getent`), then an authenticated `/orders-api/orders` call by **hostname**. Needs 3 consecutive samples **after the cutover** that resolve to the DR IP and return 200 from Central US / centralus with the expected version. Up to 300 s | - (DNS is already changed: outcome `DEGRADED`) |
+
+**Outcomes** (`outcome` on the action record; `ok` is `true` only for `RECOVERED`):
+
+| Outcome | Meaning | DNS |
+|---|---|---|
+| `IN_PROGRESS` | Running | - |
+| `BLOCKED` | A prerequisite failed. The log says which check, why, whether DR was warmed, and what to do next | **Not changed** |
+| `CUTOVER_PENDING_VERIFICATION` | DNS moved, client verification running | Changed |
+| `RECOVERED` | Fresh client evidence confirms internal recovery | Changed |
+| `DEGRADED` | DNS moved, but the clients could not be verified in time. DR stays warm; DNS is **not** reverted automatically | Changed |
+| `FAILED` | An execution error | See `facts.dnsChanged` |
+
+If a run stops after warming DR, DR stays warm (no automatic cleanup that could disturb traffic or another
+operator's recovery); reset with S04/failback as appropriate. **Retrying verification is safe:** run Manual failover
+again - when DNS already points to DR it skips the DNS write and only re-runs readiness and client verification.
+
+The internet path is reported separately (`facts.internet`) and is never a gate: Front Door may correctly keep
+serving through East US 2. Manual failover makes **no** Front Door write.
+
+**Configuration drift (S04).** Drift blocks the failover and the card shows *Last failover blocked: configuration
+drift* with an **Accept drift…** button. The normal confirm dialog never counts as acceptance. The acceptance dialog
+shows both values and requires typing the exact phrase `accept drift <DR version>` (the SRE Agent convention). The
+acceptance is bound to the observed DR and primary version **and** image; the workflow re-reads them and refuses the
+acceptance if anything changed (and again before cutover). Who accepted, when and which values are recorded in the
+action (`facts.driftAcceptance`). Accepting drift never skips the health, authentication or region checks - the smoke
+test then expects the accepted DR version. Prefer cancelling and running S04 Reset.
+
+**Primary region down.** The primary orders-api is read with a 20 s timeout. If ARM does not answer, the expected
+version comes from the newest `ApiProbe_CL` row served by East US 2 within the last 60 minutes (age and source are
+logged) and the expected image from `EXPECTED_APP_IMAGE` (Terraform `var.app_image`). Without that evidence parity is
+`unknown` - never assumed - and the workflow blocks with the same **Accept drift…** path.
+
+| | Controller manual failover | SRE Agent (`regional-failover`) | `scripts/failover.ps1` (break-glass) |
+|---|---|---|---|
+| Who decides | Operator in the console | Agent proposes, human approves each write | Operator at a shell with Owner/Contributor |
+| Drift | Blocks; typed, value-bound acceptance | Blocks; `accept drift <version>` reply | Warns; operator's judgement |
+| Smoke before DNS | Mandatory (IP-pinned, authenticated) | Mandatory (same `smoke.sh`) | Mandatory (same `smoke.sh`) |
+| Client verification | 3 fresh samples over normal DNS | Probe data in Log Analytics | Manual / `verify` |
+| APIM SKU promotion | Never | Proposed separately | `-PromoteApim` |
 
 **Never from the UI:** promoting the DR APIM SKU. The gauge shows the SKU read-only. Use
 `scripts/failover.ps1 -PromoteApim` if you need it ([ARCHITECTURE.md](ARCHITECTURE.md)).
@@ -386,7 +440,7 @@ only these actions:
 | NSG rules | `networkSecurityGroups/read`, `securityRules/read`, `write`, `delete` | Primary APIM NSG, primary App Gateway NSG |
 | Peering | `virtualNetworks/read`, `peer/action`, `virtualNetworkPeerings/read`, `write` | Primary and on-prem VNets |
 | APIM operation policy | `service/read`, `apis/read`, `apis/operations/read`, `apis/operations/policies/read`, `write`, `delete` | Primary APIM only (S08) |
-| VM run command | `virtualMachines/read`, `runCommand/action` | On-prem VM only (S06–S08 load generator) |
+| VM run command | `virtualMachines/read`, `runCommand/action` | On-prem VM only (S06–S08 load generator; manual failover's fixed DR smoke test and client verification) |
 
 All of these are defined in `infra/terraform/controller.tf`:
 
@@ -456,6 +510,7 @@ Terraform sets every setting as an environment variable on the container app (`l
 | `ARM_POLL_SECONDS` / `SLOW_POLL_SECONDS` / `PROBE_INTERVAL_SECONDS` | `15` / `45` / `10` | Polling intervals |
 | `ACTORS_JSON` | `{}` | Extra `{"<objectId>": "label"}` actor names for the timeline |
 | `KEY_VAULT_NAME` / `CLIENT_SECRET_NAME` / `CLIENT_APP_ID` | From Terraform (`orders-client-secret` for the name) | S10: the lab Key Vault, the client secret and the client app registration (written into the secret's `contentType`). Without `KEY_VAULT_NAME` the S10 actions fail and the monitor reports the `key vault versions` source as failing |
+| `EXPECTED_APP_IMAGE` | Terraform `var.app_image` | Manual failover: expected orders-api image when the primary region cannot be read. Empty = image parity is reported `unknown` in that case (never assumed) |
 
 All other variables (resource names, IPs, endpoints) come from Terraform outputs; their names are listed in
 `backend/src/config.ts`.

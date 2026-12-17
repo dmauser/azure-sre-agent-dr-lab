@@ -92,6 +92,7 @@ locals {
     APIM_PRIMARY_NSG            = azurerm_network_security_group.apim["primary"].name
     AGW_PRIMARY_NSG             = var.deploy_internet_ingress ? azurerm_network_security_group.agw["primary"].name : ""
     ACA_APP_NAME                = "orders-api"
+    EXPECTED_APP_IMAGE          = var.app_image
     AFD_PROFILE                 = var.deploy_internet_ingress ? azurerm_cdn_frontdoor_profile.lab[0].name : ""
     AFD_ORIGIN_GROUP            = var.deploy_internet_ingress ? azurerm_cdn_frontdoor_origin_group.apim[0].name : ""
     AFD_HOSTNAME                = var.deploy_internet_ingress ? azurerm_cdn_frontdoor_endpoint.api[0].host_name : ""

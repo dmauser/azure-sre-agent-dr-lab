@@ -25,6 +25,25 @@ export async function setDns(ip: string): Promise<void> {
   await arm('PATCH', `${ids.dnsRecord()}?api-version=${v.dns}`, { properties: { aRecords: [{ ipv4Address: ip }] } });
 }
 
+/** Every address on the record plus its etag, for a conditional (If-Match) cutover. */
+export async function readDnsRecord(): Promise<{ ips: string[]; ttl?: number; etag?: string }> {
+  const r = await arm<{ etag?: string; properties?: { aRecords?: { ipv4Address: string }[]; ttl?: number } }>(
+    'GET',
+    `${ids.dnsRecord()}?api-version=${v.dns}`,
+  );
+  if (r.status === 404) return { ips: [] };
+  return {
+    ips: (r.body?.properties?.aRecords ?? []).map((a) => a.ipv4Address),
+    ttl: r.body?.properties?.ttl,
+    etag: r.body?.etag ?? r.headers.get('etag') ?? undefined,
+  };
+}
+
+/** PATCH only aRecords (TTL and metadata are preserved); fails with HTTP 412 if the record changed since `etag`. */
+export async function setDnsIfMatch(ip: string, etag: string): Promise<void> {
+  await arm('PATCH', `${ids.dnsRecord()}?api-version=${v.dns}`, { properties: { aRecords: [{ ipv4Address: ip }] } }, { 'If-Match': etag });
+}
+
 interface OriginResource {
   name: string;
   properties: { enabledState: string; priority: number; hostName: string };
@@ -80,7 +99,7 @@ interface ContainerAppResource {
     managedEnvironmentId?: string;
     environmentId?: string;
     template: {
-      containers: { name: string; env?: { name: string; value?: string; secretRef?: string }[] }[];
+      containers: { name: string; image?: string; env?: { name: string; value?: string; secretRef?: string }[] }[];
       scale?: { minReplicas?: number; maxReplicas?: number };
     } & Record<string, unknown>;
   };
@@ -112,6 +131,65 @@ export async function readApp(rg: string): Promise<AppState | undefined> {
     provisioningState: p.provisioningState,
     runningStatus: p.runningStatus ?? '',
     appVersion: p.template.containers[0]?.env?.find((e) => e.name === 'APP_VERSION')?.value ?? '',
+  };
+}
+
+export interface AppIdentity {
+  provisioningState: string;
+  minReplicas: number;
+  latestRevision: string;
+  latestReadyRevision: string;
+  version: string;
+  image: string;
+}
+
+/** Configuration identity (version + image) and revision pointers, without the extra revision read. */
+export async function readAppIdentity(rg: string): Promise<AppIdentity | undefined> {
+  const app = await getApp(rg);
+  if (!app) return undefined;
+  const p = app.properties;
+  const c = p.template.containers[0];
+  return {
+    provisioningState: p.provisioningState,
+    minReplicas: p.template.scale?.minReplicas ?? 0,
+    latestRevision: p.latestRevisionName ?? '',
+    latestReadyRevision: p.latestReadyRevisionName ?? '',
+    version: c?.env?.find((e) => e.name === 'APP_VERSION')?.value ?? '',
+    image: c?.image ?? '',
+  };
+}
+
+export interface RevisionState {
+  runningState: string;
+  healthState: string;
+  provisioningState: string;
+  replicas: number;
+  minReplicas: number;
+  version: string;
+  image: string;
+}
+
+export async function readRevision(rg: string, name: string): Promise<RevisionState | undefined> {
+  const r = await arm<{
+    properties?: {
+      runningState?: string;
+      healthState?: string;
+      provisioningState?: string;
+      replicas?: number;
+      template?: { containers?: { image?: string; env?: { name: string; value?: string }[] }[]; scale?: { minReplicas?: number } };
+    };
+  }>('GET', `${ids.app(rg)}/revisions/${encodeURIComponent(name)}?api-version=${v.app}`);
+  const p = r.body?.properties;
+  if (r.status === 404 || !p) return undefined;
+  const c = p.template?.containers?.[0];
+  return {
+    runningState: p.runningState ?? '',
+    healthState: p.healthState ?? '',
+    provisioningState: p.provisioningState ?? '',
+    replicas: p.replicas ?? 0,
+    minReplicas: p.template?.scale?.minReplicas ?? 0,
+    version: c?.env?.find((e) => e.name === 'APP_VERSION')?.value ?? '',
+    image: c?.image ?? '',
   };
 }
 

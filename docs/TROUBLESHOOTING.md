@@ -307,6 +307,12 @@ Azure APIs, Log Analytics and the VM run-command smoke test instead.
 
 | Symptom | Cause / fix |
 |---|---|
+| Controller manual failover ends `BLOCKED` | DNS was **not** changed. The checklist names the failed check; `facts.nextSteps` says what to do. Typical: S04 drift (Reset S04, or **Accept drift…**), DR replica not ready in 240 s (retry), smoke test failed (check `/opt/lab/smoke.sh` output on the VM, APIM DR health) |
+| Manual failover blocked with "DNS record … unexpected" | The `api` A record holds an IP that is neither APIM IP, several IPs, or is missing. The controller never overwrites an unknown value - fix the record (Terraform value or `failback.ps1`) first |
+| Manual failover blocked with "changed since validation" / 412 | Another operator, the SRE Agent or a script changed DNS during the run. Nothing was overwritten; re-read the state and decide |
+| Manual failover ends `DEGRADED` | DNS **was** changed and DR stays warm, but 3 fresh client samples over normal DNS were not seen in 300 s (DNS cache, probe/run-command busy). Not reverted automatically. Run Manual failover again: with DNS already on DR it only re-verifies |
+| "Primary configuration unknown" | East US 2 ARM did not answer within 20 s and no East US 2 probe row from the last 60 min exists. Parity cannot be proven; use **Accept drift…** only if you know DR is correct |
+| Smoke test "permission" / 403 | The controller identity lacks `virtualMachines/runCommand/action` on the on-prem VM or the subscription-scope `locations/operations/read` grant - re-apply Terraform |
 | On-prem still reaches East US 2 after failover | DNS TTL 30 s + resolver cache — wait 60 s; `resolvectl flush-caches` on the VM |
 | DR answers 503 right after failover | DR Container App scaling from 0 — runbook sets min replicas 1 first; wait 60 s |
 | DR answers an old `x-app-version` | S04 drift not reset — `./scenarios/s04-dr-config-drift/reset.ps1` |

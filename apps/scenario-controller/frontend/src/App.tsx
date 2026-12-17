@@ -164,6 +164,7 @@ export default function App() {
           <Scenarios
             scenarios={scenarios}
             busy={busy}
+            actions={snapshot?.actions}
             onStarted={(text, isError) => {
               setToast({ text, error: isError });
               void load();

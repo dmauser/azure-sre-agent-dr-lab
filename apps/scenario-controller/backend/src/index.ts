@@ -9,6 +9,7 @@ import { startProbes } from './probes.js';
 import { zonePosture } from './inregion.js';
 import { inRegionStatus } from './monitor.js';
 import { BusyError, NotFoundError, actionHistory, getAction, scenarios, startAction } from './scenarios.js';
+import type { DriftAcceptanceInput } from './failover-checks.js';
 
 const publicDir = process.env.PUBLIC_DIR ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -120,11 +121,26 @@ app.post(
   }),
 );
 
+/**
+ * Explicit drift acceptance for manual failover: the typed phrase plus the exact values the operator reviewed.
+ * The generic `confirm: true` never implies acceptance; the workflow re-binds these to what it observes.
+ */
+function parseAcceptDrift(raw: unknown): DriftAcceptanceInput | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const keys = ['phrase', 'drVersion', 'drImage', 'primaryVersion', 'primaryImage'] as const;
+  const o = raw as Record<string, unknown>;
+  if (typeof raw !== 'object' || keys.some((k) => typeof o[k] !== 'string' || (o[k] as string).length > 300))
+    throw Object.assign(new Error('acceptDrift must contain phrase, drVersion, drImage, primaryVersion and primaryImage strings'), { status: 400 });
+  return Object.fromEntries(keys.map((k) => [k, o[k] as string])) as unknown as DriftAcceptanceInput;
+}
+
 app.post(
   '/api/manual/:kind',
   wrap((req, res) => {
     requireConfirm(req);
-    const record = startAction(`manual:${req.params.kind}`, userOf(req), currentSnapshot);
+    const record = startAction(`manual:${req.params.kind}`, userOf(req), currentSnapshot, {
+      ...(req.params.kind === 'failover' ? { acceptDrift: parseAcceptDrift((req.body as { acceptDrift?: unknown } | undefined)?.acceptDrift) } : {}),
+    });
     refreshSoon();
     res.status(202).json(record);
   }),
