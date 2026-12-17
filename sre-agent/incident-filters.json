@@ -10,7 +10,7 @@
       "agentMode": "Review",
       "isEnabled": true,
       "maxAutomatedInvestigationAttempts": 1,
-      "$commentMerge": "Portal 'Alert reinvestigation cooldown': alerts matching this plan within mergeWindowHours of an investigation's start join that investigation instead of starting a new one. The portal default (3 h) silently swallows scenario re-runs; 1 h keeps the cost guard and lets you re-run a scenario an hour later.",
+      "$commentMerge": "Portal 'Alert reinvestigation cooldown': alerts matching this plan within mergeWindowHours of an investigation's start join that investigation instead of starting a new one. Merging applies to re-fires of the same alert rule only: distinct dr-lab-* rules open separate threads, and the regional-failover subagent elects one owner among them (Step 0). The portal default (3 h) silently swallows scenario re-runs; 1 h keeps the cost guard and lets you re-run a scenario an hour later.",
       "mergeEnabled": true,
       "mergeWindowHours": 1
     }

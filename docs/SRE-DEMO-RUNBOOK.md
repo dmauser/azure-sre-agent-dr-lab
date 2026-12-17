@@ -7,6 +7,7 @@ consumer path that needs an explicit failover decision (private DNS) and an inte
 ## Contents
 
 - [Before the demo](#before-the-demo)
+- [Manual check from Cloud Shell (bash)](#manual-check-from-cloud-shell-bash)
 - [Suggested storyline (45 minutes)](#suggested-storyline-45-minutes)
 - [Opening: the platform and the two paths](#opening-the-platform-and-the-two-paths-5-min)
 - [Scenario 04 — DR configuration drift](#scenario-04--dr-configuration-drift-6-min)
@@ -65,6 +66,92 @@ Start a background call loop so the audience can watch responses change region:
 ```powershell
 ./scripts/watch-lab.ps1   # live: region serving traffic + DNS / Front Door / DR replicas (add -Probes for the internal path)
 ```
+
+### Manual check from Cloud Shell (bash)
+
+No repo checkout needed — paste into [Azure Cloud Shell](https://shell.azure.com) (Bash) to see which region serves
+each path, before, during and after a failover. Both health endpoints are anonymous and return the serving region in
+the JSON body (`region`, `role`); they answer from the APIM policy itself, so there is no `x-apim-region` header on
+them (that header is on `/orders-api/*`). `/health/deep` also calls the regional backend and returns `503` if it is
+unhealthy — it is the path Front Door and App Gateway probe.
+
+```bash
+SUB=<subscription-id>
+GLOBAL_RG=rg-drlab-global
+ONPREM_RG=rg-drlab-onprem
+ONPREM_VM=vm-drlab-onprem
+```
+
+**Internet path (Front Door)** — from Cloud Shell directly:
+
+```bash
+AFD=$(az afd profile list -g $GLOBAL_RG --subscription $SUB --query "[0].name" -o tsv)
+FD=$(az afd endpoint list -g $GLOBAL_RG --profile-name $AFD --subscription $SUB --query "[0].hostName" -o tsv)
+echo "Front Door: https://$FD"
+for p in /health/ /health/deep; do echo "== $p"; curl -s -w "\nstatus=%{http_code}\n" --max-time 15 "https://$FD$p"; done
+```
+
+The same URLs open in a browser: `https://<front door host>/health/` and `https://<front door host>/health/deep`.
+
+**Internal path (`api.contoso.internal`)** — only resolvable from the on-prem network, so it runs on the on-prem VM
+through Run Command (keep the whole `--scripts` value on one line):
+
+```bash
+az vm run-command invoke -g $ONPREM_RG -n $ONPREM_VM \
+  --command-id RunShellScript \
+  --subscription $SUB \
+  --query "value[0].message" -o tsv \
+  --scripts 'echo "DNS: $(getent hosts api.contoso.internal)"; for p in /health/ /health/deep; do b=$(curl -s -w " status=%{http_code}" --max-time 10 --cacert /etc/ssl/lab/ca.pem https://api.contoso.internal$p); echo "$p -> $(echo "$b" | grep -o "\"region\":\"[^\"]*\"") $(echo "$b" | grep -o "\"role\":\"[^\"]*\"") ${b##* }"; done'
+```
+
+| State | Internet (`/health/deep`) | Internal |
+|---|---|---|
+| Normal | `"region":"East US 2"`, `"role":"primary"`, `200` | `DNS: 10.10.1.4`, `"East US 2"` `"primary"` `status=200` |
+| East US 2 down, before the DNS swap | `"Central US"`, `"dr"` (Front Door moved by itself) | `status=000` (timeout) |
+| After the approved DNS swap | `"Central US"`, `"dr"` | `DNS: 10.20.1.4`, `"Central US"` `"dr"` `status=200` |
+
+**Continuous watch (loops)** — one per Cloud Shell tab (Ctrl+C to stop). The internal loop is slower: each Run
+Command takes about 20–40 s.
+
+```bash
+# Tab 1 - internet path every 15 s
+while true; do
+  for p in /health/ /health/deep; do
+    b=$(curl -s -w " status=%{http_code}" --max-time 10 "https://$FD$p")
+    echo "$(date -u +%H:%M:%S) internet $p $(echo "$b" | grep -o '"region":"[^"]*"') $(echo "$b" | grep -o '"role":"[^"]*"') ${b##* }"
+  done
+  sleep 15
+done
+```
+
+```bash
+# Tab 2 - internal path via the on-prem VM, every ~60 s
+while true; do
+  echo "== $(date -u +%H:%M:%S) internal"
+  az vm run-command invoke -g $ONPREM_RG -n $ONPREM_VM --command-id RunShellScript --subscription $SUB \
+    --query "value[0].message" -o tsv \
+    --scripts 'echo "DNS: $(getent hosts api.contoso.internal)"; for p in /health/ /health/deep; do b=$(curl -s -w " status=%{http_code}" --max-time 10 --cacert /etc/ssl/lab/ca.pem https://api.contoso.internal$p); echo "$p -> $(echo "$b" | grep -o "\"region\":\"[^\"]*\"") $(echo "$b" | grep -o "\"role\":\"[^\"]*\"") ${b##* }"; done' \
+    2>&1 | grep -E "DNS:|/health|ERROR|Conflict"
+  sleep 30
+done
+```
+
+Cloud Shell idle timeout: Microsoft documents that sessions end after 20 minutes without *interactive* activity, so
+loop output alone is not guaranteed to keep the session open. The reliable way is to press Enter in a tab now and
+then. The keep-alive below prints a heartbeat every minute, which often holds the connection in practice:
+
+```bash
+while true; do printf '\r%s keep-alive ' "$(date -u +%H:%M:%S)"; sleep 60; done
+```
+
+Notes:
+
+- Run Command allows one execution at a time per VM: if you get `Conflict ... execution is in progress`, wait a
+  minute and retry (the agent's smoke test, `failback.ps1` and `reset-lab.ps1` also use it).
+- Paste the bash version only in Bash; in PowerShell the line continuation is a backtick and `$` must be escaped.
+- Full gateway + backend + authenticated `/orders-api/orders` check from the VM (what the agent runs):
+  `--scripts "/opt/lab/smoke.sh 10.10.1.4"` (primary) or `"/opt/lab/smoke.sh 10.20.1.4"` (DR), expecting
+  `RESULT PASS`.
 
 ### Suggested storyline (45 minutes)
 
