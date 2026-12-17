@@ -37,4 +37,5 @@ export const api = {
     post<ActionRecord>(`/manual/${kind}`, acceptDrift ? { acceptDrift } : {}),
   inregion: () => request<InRegionStatus>('/inregion'),
   zones: (refresh = false) => request<ZoneRow[]>(`/zones${refresh ? '?refresh=1' : ''}`),
+  resetClocks: () => post<{ clocksResetAt: string }>('/runbook/reset-clocks'),
 };

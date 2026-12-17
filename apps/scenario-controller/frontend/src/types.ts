@@ -120,6 +120,8 @@ export interface Runbook {
   rtoTargetMinutes: number;
   totalSeconds?: number;
   stabilityRemainingSeconds?: number;
+  clocksResetAt?: string;
+  clocksResetBy?: string;
   failover: RunbookStep[];
   failback: RunbookStep[];
   currentStep?: string;

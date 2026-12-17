@@ -1164,6 +1164,16 @@ h3 {
 .btn.ghost {
   background: transparent;
 }
+.btn.small {
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.runbook-head-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
 .btn.primary {
   background: var(--accent-strong);
   border-color: var(--accent-strong);

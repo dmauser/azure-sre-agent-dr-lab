@@ -133,6 +133,12 @@ identities become *SRE Agent sre-dr-cus* / *sre-ops-eus2*, and the controller's 
 *Scenario Controller*. A user principal name is shown as is. Extra principals can be named with the `ACTORS_JSON`
 setting. This is how the audience sees that the agent made the change after a human approved it.
 
+**Reset clocks.** The runbook looks back `LOOKBACK_HOURS` (6 h), so rehearsals shortly before a demo show up in the
+RTO and duration clocks. **↺ Reset clocks** on the Runbook progress card (`POST /api/runbook/reset-clocks`) makes the
+runbook ignore probes, alerts and changes before that moment. It is only allowed when the phase is *Normal* or
+*Restored*, changes nothing in Azure, and is held in memory: a controller restart or redeploy falls back to the normal
+lookback window.
+
 > The Azure activity log lags real time by 2–10 minutes. A step can turn **done** from live state, with its actor and
 > timestamp filled in a few minutes later. The tracker says so in the step detail.
 

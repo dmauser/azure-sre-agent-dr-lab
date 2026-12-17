@@ -152,7 +152,21 @@ export default function App() {
             </section>
             <Gauges snapshot={snapshot} />
             </div>
-            <RunbookTracker runbook={snapshot.runbook} generatedAt={snapshot.generatedAt} threads={snapshot.sre.threads} sreLink={snapshot.lab.links.sre} />
+            <RunbookTracker
+              runbook={snapshot.runbook}
+              generatedAt={snapshot.generatedAt}
+              threads={snapshot.sre.threads}
+              sreLink={snapshot.lab.links.sre}
+              onResetClocks={async () => {
+                try {
+                  await api.resetClocks();
+                  await load();
+                  setToast({ text: 'Runbook clocks reset - earlier drills are ignored' });
+                } catch (err) {
+                  setToast({ text: (err as Error).message, error: true });
+                }
+              }}
+            />
           </div>
 
           <h2 className="section-title">Client views</h2>

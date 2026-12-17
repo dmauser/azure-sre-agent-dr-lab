@@ -36,6 +36,8 @@ export interface RunbookInput {
   series: SeriesPoint[][];
   internal?: ProbeSample;
   internet?: ProbeSample;
+  /** Operator "reset clocks": probes, alerts and changes before this instant are ignored. */
+  clocksReset?: { at: number; by: string };
 }
 
 const EPISODE_GAP_MS = 20 * 60_000;
@@ -88,7 +90,22 @@ function firstServed(series: SeriesPoint[], region: 'primary' | 'dr', after: num
 const servedBy = (s: ProbeSample | undefined, region: 'primary' | 'dr') =>
   Boolean(s && s.status === 200 && regionOf(s.apimRegion) === region);
 
-export function deriveRunbook(input: RunbookInput): Runbook {
+/** Drops everything that happened before the operator's clock reset (e.g. rehearsals before a demo). */
+function sinceReset(input: RunbookInput): RunbookInput {
+  const r = input.clocksReset?.at;
+  if (r === undefined) return input;
+  const chaos = input.chaos?.startedAt && ms(input.chaos.startedAt) < r ? { ...input.chaos, startedAt: iso(r) } : input.chaos;
+  return {
+    ...input,
+    chaos,
+    alerts: input.alerts.filter((a) => ms(a.firedAt) >= r),
+    changes: input.changes.filter((c) => ms(c.at) >= r),
+    series: input.series.map((s) => s.filter((p) => ms(p.t) >= r)),
+  };
+}
+
+export function deriveRunbook(raw: RunbookInput): Runbook {
+  const input = sinceReset(raw);
   const { now, changes, faults } = input;
   const internalSeries = input.series[0] ?? [];
   const primaryOrigin = input.origins.find((o) => o.name === config.afdPrimaryOrigin);
@@ -100,7 +117,7 @@ export function deriveRunbook(input: RunbookInput): Runbook {
 
   const ep = episode(input.series);
   const recentBad = ep.lastBad !== undefined && now - ep.lastBad < 5 * 60_000;
-  const lookbackStart = now - config.lookbackHours * 3_600_000;
+  const lookbackStart = Math.max(now - config.lookbackHours * 3_600_000, input.clocksReset?.at ?? 0);
 
   // Impact start: first failed probe of the current episode, else the first failover-related signal.
   const firingAlert = input.alerts
@@ -337,6 +354,8 @@ export function deriveRunbook(input: RunbookInput): Runbook {
     rtoTargetMinutes: config.rtoTargetMinutes,
     totalSeconds: impactStart ? Math.round(((restoredAt ?? now) - impactStart) / 1000) : undefined,
     stabilityRemainingSeconds: stabilityRemaining,
+    clocksResetAt: input.clocksReset ? iso(input.clocksReset.at) : undefined,
+    clocksResetBy: input.clocksReset?.by,
     failover,
     failback,
     currentStep: current?.key,

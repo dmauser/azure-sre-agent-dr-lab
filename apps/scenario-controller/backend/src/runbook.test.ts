@@ -24,6 +24,25 @@ const input = (over: Partial<RunbookInput>): RunbookInput => ({
 });
 const stepOf = (rb: ReturnType<typeof deriveRunbook>, key: string) => [...rb.failover, ...rb.failback].find((s) => s.key === key);
 
+test('clocks reset hides earlier drills: no impact start, normal phase', () => {
+  const drill = new Date(now - 2 * 3_600_000).toISOString();
+  const base = input({
+    dnsTarget: 'primary',
+    drApp: { minReplicas: 0, maxReplicas: 3, runningReplicas: 0, latestReadyRevision: 'r1', provisioningState: 'Succeeded', runningStatus: 'Running', appVersion: '1.0.0' },
+    faults: { chaosRule: false, frontDoorDeny: false, peeringsBlocked: false, serviceHealthActive: false },
+    series: [[{ t: drill, ok: 0, total: 1, okPrimary: 0, okDr: 0 } as never], [], []],
+    alerts: [{ name: 'apim-unreachable', firedAt: drill } as never],
+    internal: sample('East US 2'),
+    internet: sample('East US 2'),
+  });
+  assert.ok(deriveRunbook(base).impactStart, 'without a reset the drill drives the clocks');
+  const rb = deriveRunbook({ ...base, clocksReset: { at: now - 60_000, by: 'demo' } });
+  assert.equal(rb.impactStart, undefined);
+  assert.equal(rb.rtoSeconds, undefined);
+  assert.equal(rb.phase, 'normal');
+  assert.equal(rb.clocksResetBy, 'demo');
+});
+
 test('internet failover is done by Front Door itself while the primary origin stays Enabled', () => {
   const afd = stepOf(deriveRunbook(input({})), 'afd');
   assert.equal(afd?.status, 'done');

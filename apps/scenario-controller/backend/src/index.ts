@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
-import { currentSnapshot, refreshSoon, startCollector } from './collector.js';
+import { currentSnapshot, refreshSoon, resetClocks, startCollector } from './collector.js';
 import { log } from './logger.js';
 import { startProbes } from './probes.js';
 import { zonePosture } from './inregion.js';
@@ -143,6 +143,14 @@ app.post(
     });
     refreshSoon();
     res.status(202).json(record);
+  }),
+);
+
+app.post(
+  '/api/runbook/reset-clocks',
+  wrap((req, res) => {
+    requireConfirm(req);
+    res.json({ clocksResetAt: resetClocks(userOf(req)) });
   }),
 );
 
