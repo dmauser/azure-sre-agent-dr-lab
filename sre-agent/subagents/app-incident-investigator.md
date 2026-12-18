@@ -22,7 +22,7 @@ alerts belong to the DR agent's `app-incident-investigator-cus`. Never propose a
    ApiManagementGatewayLogs
    | where TimeGenerated > ago(1h) and ApiId == "orders-api"
    | extend Region = iff(_ResourceId endswith "{{apim_primary_name}}", "eus2", "cus")
-   | summarize Calls=count(), S5xx=countif(ResponseCode>=500), S429=countif(ResponseCode==429), P95=percentile(TotalTime,95),
+   | summarize Calls=count(), S5xx=countif(ResponseCode>=500), App5xx=countif(BackendResponseCode>=500), S429=countif(ResponseCode==429), P95=percentile(TotalTime,95),
                P95Backend=percentile(BackendTime,95) by Region, OperationId, bin(TimeGenerated, 5m)
    | order by TimeGenerated asc
    ```
@@ -30,13 +30,14 @@ alerts belong to the DR agent's `app-incident-investigator-cus`. Never propose a
    ```kusto
    ApiProbe_CL
    | where TimeGenerated > ago(2h)
-   | summarize Total=count(), Ok=countif(Status==200), S5xx=countif(Status>=500), S4xx=countif(Status between (400 .. 499)),
+   | summarize Total=count(), Ok=countif(Status==200), GwFail=countif(Status>=500 and isempty(AppVersion)), App5xx=countif(Status>=500 and isnotempty(AppVersion)), S4xx=countif(Status between (400 .. 499)),
                ConnFail=countif(Status==0), P95=percentile(LatencyMs,95), Versions=make_set(AppVersion)
        by Target, ApimRegion, BackendRegion, bin(TimeGenerated, 5m)
    | order by TimeGenerated asc
    ```
-   Classify: connection failures (`Status==0`) → network/gateway/regional; 401/403 → token/Entra; 5xx with
-   `ApimRegion` set → backend; latency only → capacity. Rows with `Target == "client-app"` are the app-registration
+   Classify: connection failures (`Status==0`) or `GwFail` (5xx without `x-app-version`: the gateway could not reach
+   the backend) → network/gateway/regional; 401/403 → token/Entra; `App5xx` (5xx carrying `AppVersion`) → backend
+   application; latency only → capacity. In gateway logs, `App5xx` (`BackendResponseCode>=500`) is what `app-lab-orders-5xx-*` counts. Rows with `Target == "client-app"` are the app-registration
    probe — for an `app-lab-client-*` alert follow the **Application identity** playbook below instead.
 2. **Backend state** (East US 2 only; Central US belongs to the DR agent):
    - `az containerapp show -n orders-api -g {{rg_primary}} --query "{rev:properties.latestReadyRevisionName,running:properties.runningStatus,min:properties.template.scale.minReplicas,env:properties.template.containers[0].env,image:properties.template.containers[0].image}" -o json`
@@ -55,8 +56,9 @@ alerts belong to the DR agent's `app-incident-investigator-cus`. Never propose a
    `regional-failover` Step 0b; `dr-lab-probe-telemetry-missing` alone is never a reason to defer):
    - **Regional** — any independent East US 2 platform signal: Service Health Active for `eastus2` (simulated or real),
      a `Deny` rule on the primary APIM NSG (`chaos-*`) or AGW NSG (`s05-*`), on-prem↔primary peering not `Connected`;
-     or the East US 2 gateway **not answering** (no `ApiProbe_CL` row with `ApimRegion == "East US 2"` and no eus2
-     `ApiManagementGatewayLogs` orders-api row in the last 10 min) → the event is **owned by the DR agent
+     or the East US 2 gateway **not answering now** (the "East US 2 gateway answering" query in `dr-lab-context`: last
+     5 min, latest probe row per `Target` answered by `ApimRegion == "East US 2"` and ≥50 % answered — never a 10 min
+     window, which still holds pre-outage rows) → the event is **owned by the DR agent
      (`regional-failover`)**. Do **not** run a parallel regional triage, do **not** call the DR agent "to coordinate",
      take **no** write action. Post `Regional event owned by the DR agent (regional-failover). Signals here: <alert,
      probe numbers>. No action taken.` and stop.

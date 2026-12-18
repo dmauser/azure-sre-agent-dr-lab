@@ -30,7 +30,7 @@ if ($c.Count) {
 } else { Write-Warn2 'No client-app rows yet (probe runs every 30 s; ingestion lag 2-5 min).' }
 
 Write-Step "Entra app registration $appId (password credentials)"
-$creds = @(Invoke-AzAd @('ad', 'app', 'credential', 'list', '--id', $appId) -AllowFail)
+$creds = @(Invoke-AzAd @('ad', 'app', 'credential', 'list', '--id', $appId) -AllowFail | Where-Object { $_ })
 if ($creds.Count) { $creds | ForEach-Object { [pscustomobject]@{ DisplayName = $_['displayName']; KeyId = $_['keyId']; Hint = $_['hint']; Expires = Format-LabUtc $_['endDateTime'] } } | Format-Table -AutoSize | Out-String -Width 200 | Write-Host }
 else { Write-Warn2 'No password credential on the app registration (CredentialRevoked) - or no Graph rights to list it.' }
 

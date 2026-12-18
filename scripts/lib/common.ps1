@@ -450,14 +450,16 @@ function Get-LabResourceId([string]$ResourceGroup, [string]$Provider, [string]$N
     return "/subscriptions/$(Get-LabSubscriptionId)/resourceGroups/$ResourceGroup/providers/$Provider/$Name"
 }
 
-# Summary of ApiProbe_CL over the last N minutes, per Target.
+# Summary of ApiProbe_CL over the last N minutes, per Target. RegionalFail = no answer from the backend
+# (connection failure, or a gateway-generated 5xx without x-app-version); app 4xx/5xx are not regional.
 function Get-ProbeSummary([hashtable]$Outputs, [int]$Minutes = 10) {
     $q = @"
 ApiProbe_CL
 | where TimeGenerated > ago(${Minutes}m)
 | summarize Total = count(), Ok = countif(Status == 200), Failed = countif(Status != 200),
+            RegionalFail = countif(Status == 0 or (Status >= 500 and isempty(AppVersion))),
             arg_max(TimeGenerated, Status, ApimRegion, BackendRegion, ResolvedIp) by Target
-| project Target, Total, Ok, Failed, LastSeen = TimeGenerated, LastStatus = Status, ApimRegion, BackendRegion, ResolvedIp
+| project Target, Total, Ok, Failed, RegionalFail, LastSeen = TimeGenerated, LastStatus = Status, ApimRegion, BackendRegion, ResolvedIp
 "@
     return Invoke-LawQuery -WorkspaceId (Get-RequiredOutput $Outputs 'law_customer_id') -Query $q -Timespan 'PT1H'
 }

@@ -76,6 +76,18 @@ Subscription: `{{subscription_id}}`. **Always pass `--subscription {{subscriptio
   loop, ≥8 s latency). The non-owner posts one handoff line ("owned by …"), no parallel triage, no A2A, no write.
   Correlating, P1 and chat threads defer to the alert-owned thread (`regional-failover` Step 0). After a failover,
   East US 2 `dr-lab-*` alerts do not stop `app-incident-investigator-cus` from fixing a Central US app fault.
+- **"East US 2 gateway answering"** is measured on **current** probe rows only — never on a 10–30 min window, which
+  still holds the healthy rows from before an outage (the `dr-lab-*` alerts fire 2–5 min after onset):
+  ```kusto
+  ApiProbe_CL
+  | where TimeGenerated > ago(5m) and Target in ("internal", "internet")
+  | summarize Rows=count(), Answered=countif(Status != 0 and ApimRegion == "East US 2"),
+              arg_max(TimeGenerated, Status, ApimRegion) by Target
+  | extend Answering = Status != 0 and ApimRegion == "East US 2" and Answered * 2 >= Rows
+  ```
+  **Answering** = at least one `Target` has `Answering == true` (its latest row was answered by the East US 2 APIM,
+  any HTTP status, and ≥50 % of its last-5-min rows were). No rows at all → not answering (and check
+  `dr-lab-probe-telemetry-missing`). If the newest row is older than ~3 min (ingestion lag), re-run once after 2 min.
 
 ### Where the evidence is (Log Analytics `{{law_name}}`, customer id `{{law_customer_id}}`)
 

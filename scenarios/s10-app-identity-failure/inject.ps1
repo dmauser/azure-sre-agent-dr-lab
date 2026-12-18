@@ -66,7 +66,7 @@ switch ($Mode) {
         Write-Ok "$name now expires $exp (same value, new version tagged $($script:S10Tag)=$($script:S10TagValue))"
     }
     'CredentialRevoked' {
-        $creds = @(Invoke-AzAd @('ad', 'app', 'credential', 'list', '--id', $appId))
+        $creds = @(Invoke-AzAd @('ad', 'app', 'credential', 'list', '--id', $appId) | Where-Object { $_ })
         $lab = @($creds | Where-Object { $_['displayName'] -eq 'lab-client-credentials' })
         if (-not $lab.Count) { throw "No 'lab-client-credentials' secret on app $appId (already revoked? run reset.ps1)." }
         if ($WhatIf) { Write-Info "WhatIf: az ad app credential delete --id $appId --key-id $($lab[0]['keyId'])"; return }

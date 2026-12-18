@@ -24,10 +24,10 @@ $rule = Get-NsgRule $o['rg_primary'] $o['apim_primary_nsg'] $script:ChaosRuleNam
 if ($rule) { Write-Ok "NSG rule $($rule['name']) present ($($rule['access']), priority $($rule['priority']))" } else { Write-Warn2 "NSG rule $script:ChaosRuleName not (yet) present on $($o['apim_primary_nsg'])" }
 
 Write-Step "ApiProbe_CL (last $Minutes min)"
-$rows = @(Get-ProbeSummary $o $Minutes)
+$rows = @(Get-ProbeSummary $o $Minutes | Where-Object { $_['Target'] -in 'internal', 'internet' })
 $rows | ForEach-Object { [pscustomobject]$_ } | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
-$failing = @($rows | Where-Object { [int]$_['Failed'] -gt 0 })
-if ($failing.Count) { Write-Ok "Internal probe failures observed: $(($failing | ForEach-Object { "$($_['Target'])=$($_['Failed'])" }) -join ', ')" }
+$failing = @($rows | Where-Object { [int]$_['RegionalFail'] -gt 0 })
+if ($failing.Count) { Write-Ok "Regional probe failures (no backend answer) observed: $(($failing | ForEach-Object { "$($_['Target'])=$($_['RegionalFail'])" }) -join ', ')" }
 else { Write-Warn2 'No probe failures yet (ingestion lag is 2-5 min).' }
 
 if ($o['frontdoor_endpoint_hostname']) {

@@ -50,9 +50,9 @@ How to answer (fast — at most 4 queries, plus the 3 of step 5 only for a Centr
    ```kusto
    ApiManagementGatewayLogs
    | where TimeGenerated > ago(15m) and ApiId == "orders-api" and _ResourceId endswith "{{apim_dr_name}}"
-   | summarize Calls=count(), S5xx=countif(ResponseCode>=500), S429=countif(ResponseCode==429), P95=percentile(TotalTime,95) by OperationId
+   | summarize Calls=count(), S5xx=countif(ResponseCode>=500), App5xx=countif(BackendResponseCode>=500), S429=countif(ResponseCode==429), P95=percentile(TotalTime,95) by OperationId
    ```
-   `az graph query -q "alertsmanagementresources | extend rule=tostring(properties.essentials.alertRule), cond=tostring(properties.essentials.monitorCondition) | where rule has 'app-lab-orders-' and rule endswith '-cus' and cond == 'Fired' | project rule, sev=tostring(properties.essentials.severity), started=tostring(properties.essentials.startDateTime)" --subscription {{subscription_id}}`
+   `az graph query -q "alertsmanagementresources | extend rule=tostring(properties.essentials.alertRule), cond=tostring(properties.essentials.monitorCondition) | where rule has 'app-lab-orders-' and rule endswith '-cus' and cond == 'Fired' and tostring(properties.essentials.alertState) != 'Closed' | project rule, sev=tostring(properties.essentials.severity), started=tostring(properties.essentials.startDateTime)" --subscription {{subscription_id}}`
    and `az containerapp show -n orders-api -g {{rg_dr}} --query "{rev:properties.latestReadyRevisionName,min:properties.template.scale.minReplicas}" -o json --subscription {{subscription_id}}`.
    No calls with `minReplicas` 0 = **IDLE (pilot light)**, the normal baseline — not an incident.
    Fixes are owned by `app-incident-investigator-cus`; East US 2 in-region questions belong to the ops agent.
@@ -60,5 +60,6 @@ How to answer (fast — at most 4 queries, plus the 3 of step 5 only for a Centr
 Regional event = **YES** only with ≥2 independent signals (see `safety-rules`); **POSSIBLE** with one;
 **NO** otherwise. If the caller reports application errors and you see no regional signal, say so clearly:
 "not a regional event — likely application-level in East US 2". Apply the shared in-region test (`dr-lab-context`):
-with no platform signal and the East US 2 gateway still answering (probe rows with `ApimRegion == "East US 2"`),
+with no platform signal and the East US 2 gateway answering **now** (the "East US 2 gateway answering" query in
+`dr-lab-context`, last 5 min — not the 15-min summary above, which still holds pre-outage rows),
 `dr-lab-api-unreachable-*` / `origin-degraded` caused by a failing backend are **one** app-level symptom → **NO**.

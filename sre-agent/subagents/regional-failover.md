@@ -13,10 +13,11 @@ Every `az` command must include `--subscription {{subscription_id}}`.
 Each `dr-lab-*` alert **rule** opens its **own** incident thread (the reinvestigation cooldown only merges re-fires of
 the *same* rule), so one regional event (S05) produces up to three threads running this subagent. Exactly **one** of
 them — the owner — runs the runbook and raises approval cards; the others correlate and stop. Ownership is decided
-from live alert state, so it needs no write and no approval and every thread reaches the same answer:
+from live alert state, so it needs no write and no approval and every thread reaches the same answer (alerts a person
+has **Closed** are excluded even while their condition still reads Fired — they were handled):
 
 ```
-az graph query -q "alertsmanagementresources | where type =~ 'microsoft.alertsmanagement/alerts' | where (name startswith 'dr-lab-' or name startswith 'app-lab-') and properties.essentials.monitorCondition == 'Fired' and todatetime(properties.essentials.startDateTime) > ago(2h) | project name, started=tostring(properties.essentials.startDateTime)" --subscription {{subscription_id}}
+az graph query -q "alertsmanagementresources | where type =~ 'microsoft.alertsmanagement/alerts' | where (name startswith 'dr-lab-' or name startswith 'app-lab-') and properties.essentials.monitorCondition == 'Fired' and properties.essentials.alertState != 'Closed' and todatetime(properties.essentials.startDateTime) > ago(2h) | project name, started=tostring(properties.essentials.startDateTime)" --subscription {{subscription_id}}
 ```
 
 Owner = the **highest-ranked** fired `dr-lab-*` alert (ties: the earliest `started`; `app-lab-*` rows are only used in Step 0b):
@@ -64,9 +65,10 @@ An app fault in a **reachable** East US 2 (crash loop, replicas 0, extreme laten
 1. **Regional** if any independent East US 2 platform signal exists: Service Health Active for `eastus2` (simulated or
    real), a `Deny` rule on the primary APIM NSG (`chaos-*`) or AGW NSG (`s05-*`), on-prem↔primary peering not
    `Connected`, or the ops agent unreachable → continue with Step 1.
-2. Otherwise **in-region** if the East US 2 gateway is still answering: `ApiProbe_CL` rows in the last 10 min with
-   `ApimRegion == "East US 2"` (any status), or `ApiManagementGatewayLogs | where TimeGenerated > ago(10m) and
-   _ResourceId has "{{apim_primary_name}}" and ApiId has "orders"` returns rows.
+2. Otherwise **in-region** if the East US 2 gateway is **answering now** — run the "East US 2 gateway answering"
+   query from `dr-lab-context` (last 5 min, latest row per `Target` answered by `ApimRegion == "East US 2"` and ≥50 %
+   of rows answered). Do **not** use a 10–30 min window or `ApiManagementGatewayLogs` row counts for this: they still
+   contain pre-outage traffic.
 3. Otherwise **regional** → continue with Step 1.
 
 If **in-region**: no A2A call, no write, no card. Post one message and stop:
@@ -81,12 +83,14 @@ platform signal appears or the gateway stops answering.` A human can override ("
    ApiProbe_CL
    | where TimeGenerated > ago(30m) and Target in ("internal", "internet")
    | summarize Total=count(), Ok=countif(Status==200), ConnFail=countif(Status==0),
-               S5xx=countif(Status>=500), S401_403=countif(Status in (401,403)),
+               GwFail=countif(Status>=500 and isempty(AppVersion)), App5xx=countif(Status>=500 and isnotempty(AppVersion)), S401_403=countif(Status in (401,403)),
                ApimRegions=make_set(ApimRegion), ResolvedIps=make_set(ResolvedIp)
        by Target, bin(TimeGenerated, 5m)
    | order by TimeGenerated asc, Target asc
    ```
-   Only `internal`/`internet` are regional signals. `Target == "client-app"` (app-registration probe) and the
+   Only `internal`/`internet` are regional signals. `ConnFail` and `GwFail` (5xx without `x-app-version`: the gateway
+   could not reach the backend) are regional-type failures; `App5xx` (5xx carrying `AppVersion`) means the backend
+   answered — an application fault, owned by the app investigator. `Target == "client-app"` (app-registration probe) and the
    `app-lab-client-*` identity alerts are global identity signals owned by the ops agent — ignore them here.
 3. **Service Health evidence**:
    ```kusto
@@ -111,7 +115,10 @@ platform signal appears or the gateway stops answering.` A human can override ("
    revision or config change for orders-api in East US 2? Answer in 3 lines; change nothing." Before the call, post
    `A2A → ops agent: asking for an app-level cause (time-box 2 min)`. Time-box it to **~2 minutes**: if the call is
    refused, errors or has not answered by then, record "ops agent (East US 2) unreachable: <reason>" as a signal and
-   continue. Never retry, never wait longer, and never let the call block Step 2 or the runbook. Put the outcome
+   continue. Never retry, never wait longer, and never let the call block Step 2 or the runbook. A refusal
+   (`access_denied`, link disabled) is what a lost primary region looks like — the lab's S05 drill disables the
+   link on purpose — so treat it as a regional signal and do not recommend permission or A2A-link changes during
+   the incident. Put the outcome
    (answer summary or the refusal/error) in the report's `Ops agent (A2A)` row.
 
 ## Step 2 — Decide
@@ -131,7 +138,15 @@ State the classification, the signals you used (with numbers and times), and the
 
 ## Step 3 — Internal failover runbook (each write needs approval)
 
-1. **Warm the DR backend** (pilot light → active). Re-run the Step 0 owner check first.
+**Hard gate — classification before the first write.** The approval card shows only the raw command, blocks the
+thread until a person clicks it, and the approver must see why the write is needed. So before the **first** write
+tool call, post a standalone message that starts with `**Classification:**` and contains the Step 2 classification,
+the signals table (numbers and times), the A2A outcome (or `A2A: pending`) and the confidence. Do not put the write
+call in the same turn as that message or as the owner re-check. If you are about to call a write tool and have not
+posted that message in this thread, post it first — this includes the "re-run the owner check" step below.
+
+1. **Warm the DR backend** (pilot light → active). Re-run the Step 0 owner check first, then confirm the
+   `**Classification:**` message is already in the thread (post it now if not) before proposing the write.
    `az containerapp update -n orders-api -g {{rg_dr}} --min-replicas 1 --subscription {{subscription_id}}`
    (If DR is already at `min >= 1`, skip this write — never lower it.)
    Verify: `az containerapp show -n orders-api -g {{rg_dr}} --query "{min:properties.template.scale.minReplicas,rev:properties.latestReadyRevisionName,running:properties.runningStatus,env:properties.template.containers[0].env}" -o json --subscription {{subscription_id}}`

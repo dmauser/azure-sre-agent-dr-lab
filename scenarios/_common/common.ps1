@@ -203,6 +203,7 @@ function Get-FiredAlerts([string]$Prefix = 'dr-lab-', [ValidateSet('1h', '1d', '
 # three 5-minute evaluations (~20-30 min after the errors stop). While it is Fired, a re-inject raises NO new alert,
 # so the SRE Agent gets no new incident. Closing the alert (alertState) does not re-arm it. Call this at inject.
 function Test-AlertRearmed([string]$Prefix) {
+    Test-MergeWindow $Prefix | Out-Null
     $stuck = @(Get-FiredAlerts $Prefix '1d' | Where-Object { $_.Condition -eq 'Fired' })
     if (-not $stuck.Count) { Write-Ok "Alert rule $Prefix* is armed (no Fired alert): the inject will raise a new incident"; return $true }
     foreach ($a in $stuck) {
@@ -211,6 +212,32 @@ function Test-AlertRearmed([string]$Prefix) {
     }
     Write-Warn2 '  for this inject until it auto-resolves (~20-30 min after the errors stopped). The fault and the errors are real, but the'
     Write-Warn2 '  SRE Agent gets no new incident: wait for monitorCondition=Resolved (docs/TROUBLESHOOTING.md#alerts), or ask the agent directly.'
+    return $false
+}
+
+# Alert reinvestigation cooldown (response plan mergeWindowHours, 1 h in the lab): a new alert from a rule whose last
+# investigation started inside the window is Acknowledged and merged into that thread with no new messages, so a
+# back-to-back re-run looks like "alert fired, agent silent". Warn before the inject instead of after.
+function Test-MergeWindow([string]$Prefix) {
+    $o = Get-LabOutputs; $hit = @()
+    foreach ($a in 'ops', 'dr') {
+        $ep = $o["sre_${a}_agent_endpoint"]; if (-not $ep) { continue }
+        try {
+            $plans = @((Invoke-SreApi -Method Get -Endpoint $ep -Path '/api/v2/extendedAgent/incidentFilters').value)
+            $win = @($plans | Where-Object { $_.properties.mergeEnabled -ne $false } | ForEach-Object { [int]($_.properties.mergeWindowHours ?? 1) } | Measure-Object -Maximum).Maximum
+            if (-not $win) { continue }
+            $cut = (Get-Date).ToUniversalTime().AddHours(-$win).AddMinutes(-15)
+            $hit += @((Invoke-SreApi -Method Get -Endpoint $ep -Path '/api/v1/threads?top=1000').value | Where-Object {
+                    "$($_.title)" -like "*] $Prefix*" -and ([datetimeoffset]$_.createdTimestamp).UtcDateTime -gt $cut } |
+                ForEach-Object { [pscustomobject]@{ Agent = $o["sre_${a}_agent_name"]; Title = $_.title; Started = ([datetimeoffset]$_.createdTimestamp).UtcDateTime; Window = $win } })
+        } catch { Write-Info "Could not check the reinvestigation cooldown on ${a}: $_" }
+    }
+    if (-not $hit.Count) { return $true }
+    foreach ($h in $hit) {
+        $free = $h.Started.AddHours($h.Window).AddMinutes(15)
+        Write-Warn2 "$($h.Agent) investigated '$($h.Title)' at $($h.Started.ToString('HH:mm'))Z: a new alert from that rule before ~$($free.ToString('HH:mm'))Z is merged into it (cooldown $($h.Window) h) and NO new investigation runs."
+    }
+    Write-Warn2 '  Wait, or for back-to-back runs: ./scripts/configure-sre-agent.ps1 -Agent both -ReinvestigationCooldownHours 0 (re-run without it afterwards).'
     return $false
 }
 
@@ -280,7 +307,9 @@ function Get-OrdersGatewaySummary([hashtable]$Outputs, [ValidateSet('primary', '
 ApiManagementGatewayLogs
 | where TimeGenerated > ago(${Minutes}m)
 | where _ResourceId endswith "/service/$($apim.ToLower())" and ApiId == "orders-api"
-| summarize Calls = count(), OK = countif(ResponseCode < 400), E5xx = countif(ResponseCode >= 500), T429 = countif(ResponseCode == 429), P95ms = round(percentile(TotalTime, 95), 0) by OperationId
+| summarize Calls = count(), OK = countif(ResponseCode < 400), E5xx = countif(ResponseCode >= 500),
+            App5xx = countif(ResponseCode >= 500 and BackendResponseCode >= 500), T429 = countif(ResponseCode == 429),
+            P95ms = round(percentile(iff(BackendResponseCode > 0, TotalTime, long(null)), 95), 0) by OperationId
 | order by OperationId asc
 "@
     return @(Invoke-LawQuery -WorkspaceId (Get-RequiredOutput $Outputs 'law_customer_id') -Query $q -Timespan 'PT2H')
@@ -340,7 +369,7 @@ function Start-AcaEnvUpdate([hashtable]$Outputs, [string]$App, [string[]]$SetEnv
 }
 
 # Shared verify output for the in-region scenarios (S06-S08).
-# $AlertPrefix is the scenario's own rule (e.g. app-lab-orders-5xx): only a Fired alert raised after the inject counts;
+# $AlertPrefix is the scenario's own rule (e.g. app-lab-orders-5xx-eus2): only a Fired alert raised after the inject counts;
 # older Fired alerts are flagged as stale (they block a new alert), Resolved/Closed ones are history.
 function Show-InRegionStatus([hashtable]$Outputs, [string]$Id, [string]$Title, [int]$Minutes = 15, [string[]]$EnvNames = @('APP_VERSION'),
     [string]$AlertPrefix = 'app-lab-', [switch]$CheckLoad) {

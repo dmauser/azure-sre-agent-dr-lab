@@ -15,7 +15,7 @@ A **major incident** was declared in the ITSM tool.
 - Reported region: {payload.region}
 
 **First run `regional-failover` Step 0 (owner election).** `dr-lab-*` alert threads outrank this P1 thread: if a
-ranked `dr-lab-*` alert has fired in the last 2 hours or a failover is already in progress, this thread is an
+ranked `dr-lab-*` alert is still Fired and not Closed (the Step 0 query) or a failover is already in progress, this thread is an
 **observer/status thread** — read-only triage, no A2A call, no write, no approval card; name the owner alert thread
 and only produce the status update (step 4 below). Otherwise this thread owns the event.
 

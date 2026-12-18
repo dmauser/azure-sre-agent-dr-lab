@@ -17,4 +17,4 @@ elseif ([string]$p['properties']['value'] -notmatch 'rate-limit|quota') {
     Write-Ok 'getOrder operation policy has no rate-limit/quota (<base/> only - equivalent to baseline)'
 }
 else { Write-Warn2 "getOrder operation policy present: $([string]$p['properties']['value'] -replace '\s+', ' ')" }
-Show-InRegionStatus -Outputs $o -Id 'S08' -Title 'APIM throttling misconfiguration (East US 2)' -Minutes $Minutes -EnvNames @('APP_VERSION') -AlertPrefix 'app-lab-orders-throttled' -CheckLoad:$CheckLoad
+Show-InRegionStatus -Outputs $o -Id 'S08' -Title 'APIM throttling misconfiguration (East US 2)' -Minutes $Minutes -EnvNames @('APP_VERSION') -AlertPrefix 'app-lab-orders-throttled-eus2' -CheckLoad:$CheckLoad

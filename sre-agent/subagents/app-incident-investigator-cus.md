@@ -51,7 +51,7 @@ therefore means real traffic is (or was) reaching Central US: first establish **
    ApiManagementGatewayLogs
    | where TimeGenerated > ago(1h) and ApiId == "orders-api"
    | where _ResourceId endswith "{{apim_dr_name}}"
-   | summarize Calls=count(), S5xx=countif(ResponseCode>=500), S429=countif(ResponseCode==429), P95=percentile(TotalTime,95),
+   | summarize Calls=count(), S5xx=countif(ResponseCode>=500), App5xx=countif(BackendResponseCode>=500), S429=countif(ResponseCode==429), P95=percentile(TotalTime,95),
                P95Backend=percentile(BackendTime,95), Callers=make_set(CallerIpAddress, 5) by OperationId, bin(TimeGenerated, 5m)
    | order by TimeGenerated asc
    ```
@@ -60,13 +60,13 @@ therefore means real traffic is (or was) reaching Central US: first establish **
    ```kusto
    ApiProbe_CL
    | where TimeGenerated > ago(2h) and Target in ("internal", "internet")
-   | summarize Total=count(), Ok=countif(Status==200), S5xx=countif(Status>=500), S4xx=countif(Status between (400 .. 499)),
+   | summarize Total=count(), Ok=countif(Status==200), GwFail=countif(Status>=500 and isempty(AppVersion)), App5xx=countif(Status>=500 and isnotempty(AppVersion)), S4xx=countif(Status between (400 .. 499)),
                ConnFail=countif(Status==0), P95=percentile(LatencyMs,95), Versions=make_set(AppVersion)
        by Target, ApimRegion, BackendRegion, bin(TimeGenerated, 5m)
    | order by TimeGenerated asc
    ```
-   Classify: connection failures (`Status==0`) → network/gateway/regional (hand off, see above); 5xx with
-   `ApimRegion` set → backend; latency only → capacity or a slow release; 429 without backend time → policy.
+   Classify: connection failures (`Status==0`) → network/gateway/regional (hand off, see above); `GwFail` (5xx
+   without `x-app-version`) → gateway cannot reach the backend; `App5xx` (5xx with `AppVersion`) → backend; latency only → capacity or a slow release; 429 without backend time → policy.
 3. **Backend state (Central US only):**
    - `az containerapp show -n orders-api -g {{rg_dr}} --query "{rev:properties.latestReadyRevisionName,running:properties.runningStatus,min:properties.template.scale.minReplicas,max:properties.template.scale.maxReplicas,env:properties.template.containers[0].env,image:properties.template.containers[0].image}" -o json`
    - `az containerapp revision list -n orders-api -g {{rg_dr}} --query "[].{name:name,active:properties.active,health:properties.healthState,created:properties.createdTime,replicas:properties.replicas}" -o table`

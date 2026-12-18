@@ -28,18 +28,18 @@ How to answer (fast — at most 5 queries; if an East US 2 ARM call times out, r
    ```kusto
    ApiProbe_CL
    | where TimeGenerated > ago(15m) and Target in ("internal", "internet")
-   | summarize Total=count(), Ok=countif(Status==200), ConnFail=countif(Status==0), S5xx=countif(Status>=500),
+   | summarize Total=count(), Ok=countif(Status==200), ConnFail=countif(Status==0), GwFail=countif(Status>=500 and isempty(AppVersion)), App5xx=countif(Status>=500 and isnotempty(AppVersion)),
                arg_max(TimeGenerated, ApimRegion, AppVersion) by Target
    ```
    ```kusto
    ApiManagementGatewayLogs
    | where TimeGenerated > ago(15m) and ApiId == "orders-api" and _ResourceId endswith "{{apim_primary_name}}"
-   | summarize Calls=count(), S5xx=countif(ResponseCode>=500), S429=countif(ResponseCode==429), P95=percentile(TotalTime,95) by OperationId
+   | summarize Calls=count(), S5xx=countif(ResponseCode>=500), App5xx=countif(BackendResponseCode>=500), S429=countif(ResponseCode==429), P95=percentile(TotalTime,95) by OperationId
    ```
    Connection failures (`Status==0`) on both paths = East US 2 **UNREACHABLE** (a regional matter for the DR agent);
    5xx/latency/429 with the gateway answering = **app-level** cause.
 2. Open ops incidents:
-   `az graph query -q "alertsmanagementresources | where type =~ 'microsoft.alertsmanagement/alerts' | where name startswith 'app-lab-' and properties.essentials.monitorCondition == 'Fired' and todatetime(properties.essentials.startDateTime) > ago(2h) | project name, started=tostring(properties.essentials.startDateTime)" --subscription {{subscription_id}}`
+   `az graph query -q "alertsmanagementresources | where type =~ 'microsoft.alertsmanagement/alerts' | where name startswith 'app-lab-' and properties.essentials.monitorCondition == 'Fired' and properties.essentials.alertState != 'Closed' and todatetime(properties.essentials.startDateTime) > ago(2h) | project name, started=tostring(properties.essentials.startDateTime)" --subscription {{subscription_id}}`
    Report only `app-lab-*-eus2` and `app-lab-client-*`; `app-lab-*-cus` belongs to the DR agent.
 3. Backend state and recent revisions:
    `az containerapp revision list -n orders-api -g {{rg_primary}} --query "[].{name:name,active:properties.active,health:properties.healthState,created:properties.createdTime}" -o table --subscription {{subscription_id}}`

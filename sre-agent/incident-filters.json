@@ -3,11 +3,12 @@
   "dr": [
     {
       "name": "dr-lab-regional",
-      "description": "All dr-lab-* Azure Monitor alerts (Sev1/Sev2): API unreachable (internal/internet), Service Health East US 2, Front Door origin degraded, probe telemetry missing.",
+      "description": "All dr-lab-* Azure Monitor alerts: API unreachable (internal/internet), Service Health East US 2, Front Door origin degraded, probe telemetry missing (Sev1/Sev2), and the real Service Health activity-log alert dr-lab-real-service-health (activity-log alerts carry no severity and surface as Sev4).",
       "titleContains": "dr-lab-",
       "priorities": [
         "Sev1",
-        "Sev2"
+        "Sev2",
+        "Sev4"
       ],
       "handlingAgent": "regional-failover",
       "agentMode": "Review",
