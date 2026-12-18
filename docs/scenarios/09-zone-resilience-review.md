@@ -6,11 +6,12 @@
 | **Category** | In-region · Resilience review (no fault) |
 | **Severity** | n/a — advisory |
 | **Fault** | **None.** A platform owner asks the ops agent whether East US 2 would survive the loss of one availability zone |
-| **Alert rule** | None — chat / A2A request |
+| **Alert rule** | None — chat request only (no A2A) |
 | **Time to symptom** | n/a |
 | **Time to answer** | ~2–5 min (agent inventories the path with Azure CLI / Resource Graph) |
-| **Handled by** | `sre-ops-eus2` (chat) |
+| **Handled by** | `sre-ops-eus2` (chat). The resilience alerts below are region-local: `-eus2` → ops agent, `app-lab-orders-restarts-cus` → DR agent `sre-dr-cus` (`app-incident-investigator-cus`) |
 | **Failover?** | **No** — and no change: report only |
+| **Dedupe** | No fault, no alert, no incident: one chat thread on the ops agent, no A2A call |
 | **Scripts** | [`scenarios/s09-zone-resilience-review/`](../../scenarios/s09-zone-resilience-review/) |
 
 ---
@@ -224,7 +225,8 @@ Workbook *DR Lab — Regional Failover*, section **6. In-region health** ([WORKB
 | `inregion-alerts` | Quiet. The resilience alerts watch the same capacity at runtime |
 
 Two Sev3 metric alerts on the `orders-api` Container Apps turn the review's capacity findings into live signals,
-handled by the ops agent (`app-lab-inregion`) and ignored by the DR agent:
+handled region-locally — `-eus2` by the ops agent (`app-incident-investigator`), `-cus` by the DR agent
+(`app-incident-investigator-cus`); the DR agent's `regional-failover` ignores both:
 
 | Alert | Condition (15-min window, evaluated every 5 min) |
 |---|---|

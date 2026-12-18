@@ -8,7 +8,8 @@
 | **Fault** | None by default. A simulated ServiceNow "major incident" webhook is POSTed to the DR agent's HTTP trigger |
 | **Trigger** | HTTP trigger `major-incident-p1` on `sre-dr-cus` (created by `configure-sre-agent.ps1`, id in `.lab-state.json`) |
 | **Time to agent thread** | Seconds |
-| **Handled by** | `sre-dr-cus` (trigger prompt → regional triage) |
+| **Handled by** | `sre-dr-cus` (trigger prompt → `regional-failover` Step 0: owner only if no `dr-lab-*` alert thread already owns the event, otherwise status only) |
+| **Dedupe** | The P1 thread defers to any alert-owned `dr-lab-*` thread (observer, no A2A, no card). Without one, `regional-failover` Step 0b short-circuits an in-region East US 2 app fault to the ops agent instead of a parallel triage |
 | **Scripts** | [`scenarios/s03-major-incident-p1/`](../../scenarios/s03-major-incident-p1/) · [`scripts/simulate-major-incident.ps1`](../../scripts/simulate-major-incident.ps1) |
 
 ---
@@ -40,9 +41,11 @@ sequenceDiagram
   participant M as Log Analytics / ARM
   SN->>T: POST {incidentNumber, priority, shortDescription, affectedService, region}
   T->>DR: new thread from trigger prompt
-  DR->>M: ApiProbe_CL, SimulatedServiceHealth_CL, origin health, APIM/ACA state
-  DR->>OPS: (optional) any app change / 5xx in orders-api?
-  OPS-->>DR: app-level findings
+  DR->>M: owner check (fired dr-lab-* alerts), ApiProbe_CL, SimulatedServiceHealth_CL, origin health, APIM/ACA state
+  opt this thread owns the event (no dr-lab-* alert thread)
+    DR->>OPS: A2A once, read-only (ops-status): any app change / 5xx in orders-api?
+    OPS-->>DR: app-level findings (or no answer = recorded as a signal)
+  end
   DR-->>SN: status update text + go/no-go failover recommendation
 ```
 
@@ -78,8 +81,8 @@ If the trigger could not be created through the API, follow the portal steps pri
 
 | Variant | What you do | Expected answer |
 |---|---|---|
-| **A — false alarm** | Run S03 alone | "No regional evidence: probes 100 % from East US 2, origins healthy, no Service Health. Recommend: treat as application/client issue, ask ops agent." No failover |
-| **B — real outage** | Run S01 (and optionally S02) first, wait for the probe to fail, then S03 | "Regional event confirmed (probe + Front Door [+ Service Health]). Recommend failover; runbook attached" — links to or merges with the alert thread |
+| **A — false alarm** | Run S03 alone | "No regional evidence: probes 100 % from East US 2, origins healthy, no Service Health. Recommend: treat as application/client issue, owned by the ops agent." No failover; the P1 thread owns the event and asks the ops agent once (read-only) |
+| **B — real outage** | Run S01 (and optionally S02) first, wait for the probe to fail, then S03 | "Regional event confirmed (probe + Front Door [+ Service Health]), owned by the `dr-lab-api-unreachable-internal` thread" — the P1 thread is an **observer**: no A2A call, no approval cards, only the status update pointing at the owner thread |
 
 ---
 

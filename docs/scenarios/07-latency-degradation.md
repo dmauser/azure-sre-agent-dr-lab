@@ -9,8 +9,10 @@
 | **Alert rule** | `app-lab-orders-latency-eus2` (Sev3) |
 | **Time to symptom** | 30–60 s (new revision becomes ready) |
 | **Time to alert** | ~5–12 min (gateway-log ingestion + 5-min evaluation over a 10-min window) |
-| **Handled by** | `sre-ops-eus2` → subagent `app-incident-investigator` (response plan `app-lab-inregion`) |
+| **Handled by** | East US 2: `sre-ops-eus2` → subagent `app-incident-investigator` (response plan `app-lab-orders-latency-eus2`) |
+| **Central US** | The same alert in Central US (`app-lab-orders-latency-cus`) is handled by the DR agent `sre-dr-cus` → subagent `app-incident-investigator-cus` (response plan `app-lab-orders-latency-cus`). To exercise it, fail over first: the inject targets the primary and `lab-load` goes through the active region |
 | **Failover?** | **No** — fix in place (rollback / scale out). Escalation variant: DR agent takes over only when latency turns into unreachability |
+| **Dedupe** | Only `app-lab-orders-latency-eus2` fires at 2 s (probe 200). At ≥ ~8 s the probe times out and `dr-lab-api-unreachable-*` can fire too: `regional-failover` Step 0b sees the East US 2 gateway answering and no platform signal and stands down; ops keeps it. In the escalation (+ S01 deny) ops sees the platform signal and hands off |
 | **Scripts** | [`scenarios/s07-latency-degradation/`](../../scenarios/s07-latency-degradation/) |
 
 ---
@@ -56,7 +58,7 @@ flowchart LR
   APIM1 --> GL[(ApiManagementGatewayLogs<br/>TotalTime ≈ BackendTime)]
   GL --> AL[app-lab-orders-latency-eus2<br/>Sev3]
   AL --> OPS[sre-ops-eus2 · app-incident-investigator]
-  OPS -.A2A read-only: regional?.-> DR[sre-dr-cus]
+  OPS -.A2A read-only, grey zone only: regional?.-> DR[sre-dr-cus]
   OPS -->|proposes, human approves| FIX[remove FAULT_LATENCY_MS<br/>or restart / scale out]
   AFD[Front Door /health/deep] -->|healthy, fast| AGW1[agw-eus2]
 ```
@@ -81,8 +83,10 @@ sequenceDiagram
   L->>A: all calls 200, ~2 s each
   AM->>OPS: app-lab-orders-latency-eus2 (Sev3) after ~5–12 min
   OPS->>OPS: p95 by operation · BackendTime vs TotalTime · revisions/env · replica metrics
-  OPS-)DR: A2A: regional event in East US 2?
-  DR--)OPS: NO — probes 200, Front Door healthy
+  opt grey zone only (no dr-lab-* visible, probes unclear)
+    OPS-)DR: A2A: regional event in East US 2?
+    DR--)OPS: NO — probes 200, Front Door healthy
+  end
   OPS->>H: Backend-induced latency after config change. Proposed: remove FAULT_LATENCY_MS
   H-->>OPS: approve
   OPS->>A: az containerapp update --remove-env-vars FAULT_LATENCY_MS
@@ -129,12 +133,13 @@ The Scenario Controller ([CONTROLLER.md](../CONTROLLER.md)) exposes the same inj
 
 | Alert | Severity | Condition (per region, over `ApiManagementGatewayLogs`, `ApiId == "orders-api"`) |
 |---|---|---|
-| `app-lab-orders-5xx-<eus2\|cus>` | Sev2 | `Total >= 20` and `Errors (ResponseCode >= 500) >= 10` and `Errors / Total >= 5 %` |
+| `app-lab-orders-5xx-<eus2\|cus>` | Sev2 | `Total >= 20` and `Errors (ResponseCode >= 500 and BackendResponseCode >= 500, i.e. returned by the backend) >= 10` and `Errors / Total >= 5 %` |
 | **`app-lab-orders-latency-<eus2\|cus>`** | **Sev3** | `Total >= 20` and p95 `TotalTime > 1000` ms |
 | `app-lab-orders-throttled-<eus2\|cus>` | Sev3 | `>= 10` responses with `ResponseCode == 429` |
 
-All `app-lab-*` rules: evaluated every 5 min over 10 min (`PT5M` / `PT10M`), auto-mitigate, handled by the ops
-response plan `app-lab-inregion`.
+All `app-lab-orders-*` rules: evaluated every 5 min over 10 min (`PT5M` / `PT10M`), auto-mitigate, handled
+region-locally: `-eus2` by the ops agent (`app-incident-investigator`), `-cus` by the DR agent
+(`app-incident-investigator-cus`).
 
 | T + | Event |
 |---|---|
@@ -206,7 +211,8 @@ scale-out.
 1. p95 by operation from the East US 2 gateway logs; `BackendTime` vs `TotalTime` to place the latency in the backend.
 2. Revisions and env vars of the primary app → new revision with `FAULT_LATENCY_MS=2000`.
 3. Replica count, CPU and memory → not saturated.
-4. A2A to `sre-dr-cus` → East US 2 is not a regional event.
+4. In-region test: no platform signal, gateway answering, probes 200 → in-region, **no A2A call**. It asks
+   `sre-dr-cus` (read-only, once) only in the grey zone: no `dr-lab-*` alert visible and the probes unclear.
 5. Proposes **one** change:
    - Preferred: `az containerapp update -n orders-api -g rg-drlab-primary-eus2 --remove-env-vars FAULT_LATENCY_MS`
      (or `az containerapp revision copy --from-revision <previous>`).
@@ -228,7 +234,7 @@ Classification: IN-REGION LATENCY (config change) — confidence High; no failov
 
 Backend time accounts for >99 % of total: the delay is inside orders-api, not APIM or the network.
 Change: revision orders-api--0000009 at 10:06 added FAULT_LATENCY_MS=2000. Replicas 1, CPU 3 %, memory 9 % (not saturated).
-sre-dr-cus: no regional event, probes 200, Front Door healthy.
+sre-dr-cus: not asked (probes 200, no platform signal — not a grey zone).
 Proposed change (approve): az containerapp update -n orders-api -g rg-drlab-primary-eus2 --remove-env-vars FAULT_LATENCY_MS
 Rollback: re-add the variable. Verify: p95 < 100 ms for 10 min; alert auto-resolves.
 ```
@@ -249,18 +255,18 @@ Now East US 2 is not just slow but **unreachable**: probes fail (`Status 0`), `d
 | Step | Ops agent (`sre-ops-eus2`) | DR agent (`sre-dr-cus`) |
 |---|---|---|
 | 1 | Investigating latency (`app-lab-orders-latency-eus2`) | — |
-| 2 | Asks DR over A2A: regional? → **YES** | `dr-lab-*` fired; classifies region outage, runs the S01 playbook |
+| 2 | Sees the S01 `chaos-*` deny / `dr-lab-*` firing → regional: **no A2A call** (defers) | `dr-lab-*` fired; classifies region outage, runs the S01 playbook |
 | 3 | **Stops app troubleshooting**, notes the hand-off in its thread, makes no further changes | Owns the incident: failover proposal, approval, verification |
 | 4 | After failback, the latency fault is still on the primary app → back to the ops agent | — |
 
 Reset both scenarios afterwards (S01 first, then S07, or simply `./scripts/reset-lab.ps1`).
 
-> **Not scripted / not rehearsed — discussion only.** With `-LatencyMs` above 10000 the probe's 10 s timeout turns
-> slow into `Status 0`, which can trip `dr-lab-api-unreachable-internal` on its own. That is a single signal: Front Door
-> and App Gateway stay healthy (they only test `/healthz`), there is no Service Health event and the DR region is not
-> involved. The DR agent's playbook requires corroboration, so the expected behaviour is to consult the ops agent, find
-> `FAULT_LATENCY_MS` on the primary app and decline to fail over. Use it as a talking point about why the DR agent
-> correlates several independent signals before acting.
+> **Not scripted / not rehearsed — discussion only.** With `-LatencyMs` above ~8300 (+20 % jitter) the probe's 10 s
+> timeout turns slow into `Status 0`, which can trip `dr-lab-api-unreachable-internal` on its own. That is a single
+> signal: Front Door and App Gateway stay healthy (they only test `/healthz`), there is no Service Health event and the
+> East US 2 gateway still logs the requests. `regional-failover` Step 0b applies the shared in-region test (gateway
+> answering, no platform signal), posts "in-region, owned by the ops agent" and stops — no A2A, no failover — while
+> the ops agent keeps the latency incident.
 
 ---
 

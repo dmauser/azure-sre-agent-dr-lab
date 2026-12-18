@@ -70,14 +70,19 @@ Not every bad signal is a regional event. Front Door, App Gateway and the deep h
 
 | Symptom | Alert | Owner | Correct response |
 |---|---|---|---|
-| 5xx on some operations right after a release | `app-lab-orders-5xx-<region>` | ops agent | Roll back the release in place (revision copy / env rollback) |
-| p95 latency up, still HTTP 200 | `app-lab-orders-latency-<region>` | ops agent | Roll back the change or scale out; escalate only if the region is unreachable |
-| HTTP 429 from APIM, backend not called | `app-lab-orders-throttled-<region>` | ops agent | Remove/raise the out-of-band rate-limit policy |
-| orders-api replica restarting 3+ times in 15 min (crash loop, OOM) | `app-lab-orders-restarts-<region>` | ops agent | Correlate with the latest revision and `ContainerAppSystemLogs_CL`; roll back or raise resources in place |
+| 5xx on some operations right after a release | `app-lab-orders-5xx-<region>` | region-local: eus2 → ops agent, cus → DR agent (`app-incident-investigator-cus`) | Roll back the release in place (revision copy / env rollback) |
+| p95 latency up, still HTTP 200 | `app-lab-orders-latency-<region>` | region-local (as above) | Roll back the change or scale out; escalate only if the region is unreachable |
+| HTTP 429 from APIM, backend not called | `app-lab-orders-throttled-<region>` | region-local (as above) | Remove/raise the out-of-band rate-limit policy |
+| orders-api replica restarting 3+ times in 15 min (crash loop, OOM) | `app-lab-orders-restarts-<region>` | region-local (as above) | Correlate with the latest revision and `ContainerAppSystemLogs_CL`; roll back or raise resources in place |
 | Primary orders-api running fewer replicas than its floor (min 1) for 15 min | `app-lab-orders-replicas-eus2` | ops agent | Check revision health and `minReplicas`; restore in place. Hand off to DR only if the region itself is unreachable |
 | Gateway or backend unreachable, probes fail to connect | `dr-lab-*` | DR agent | Confirm regional, propose the approved failover |
 | Client app cannot get a token or call the API (bad secret rotation, revoked/expired credential, role removed) | `app-lab-client-auth-failures` (global) | ops agent | Roll back the Key Vault secret version or rotate the credential properly — **never** fail over |
 | Client secret in Key Vault expires in ≤14 days, calls still succeed | `app-lab-client-secret-expiring` (global) | ops agent | Plan a rotation before expiry |
+
+Separation of duties: each agent writes only in its own region (DR agent also owns failover/failback and DNS). During a
+regional event the `-eus2` in-region alerts fire too; the ops agent records "regional event owned by the DR agent" and
+takes no action. Agent-to-Agent calls are read-only questions answered by `dr-status` / `ops-status`, asked once per
+event by the owner thread, time-boxed and never retried; no answer is itself evidence. Neither agent asks the other to act.
 
 ### Application identity is global
 
@@ -118,7 +123,8 @@ instead of triggering a regional failover.
   platform of `sre-dr-cus`.
 - Alerts `app-lab-*` (5xx ratio, p95 latency, 429s per region, from `ApiManagementGatewayLogs`; plus orders-api
   `RestartCount` per region and primary `Replicas` below its floor, Container Apps metrics, all Sev3 except 5xx Sev2) →
-  Azure Monitor incident platform of `sre-ops-eus2` (response plan `app-lab-inregion`). The DR agent ignores them.
+  Azure Monitor incident platform of the agent that owns the region: `-eus2` → `sre-ops-eus2` (response plan
+  `app-lab-eus2`), `-cus` → `sre-dr-cus` (response plan `app-lab-cus`, subagent `app-incident-investigator-cus`).
 - Global identity alerts `app-lab-client-auth-failures` (Sev2, ≥3 and ≥50% client-app runs in 5 min rejected on a credential error;
   `Status 0`/5xx/429 connectivity failures excluded) and
   `app-lab-client-secret-expiring` (Sev3, ≤14 days left), tagged `regionRole=global`, from the client-app probe → same

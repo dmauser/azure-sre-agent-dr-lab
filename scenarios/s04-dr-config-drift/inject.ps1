@@ -13,7 +13,7 @@ $o = Get-LabOutputs
 $app = if ($o['aca_app_name']) { $o['aca_app_name'] } else { 'orders-api' }
 Write-ScenarioBanner -Id 'S04' -Title 'DR configuration drift' -Action 'inject' `
     -Simulates 'A hotfix was deployed to East US 2 only; the Central US standby still runs an old build. Failing over now would serve stale code.' `
-    -Expected 'During its scheduled DR-readiness check (or a failover pre-check) sre-dr-cus compares primary vs DR (APP_VERSION / x-app-version), flags the drift as a failover blocker, and proposes re-syncing DR before any cutover.'
+    -Expected 'When asked for an on-demand DR-readiness check (or during a failover pre-check) sre-dr-cus compares primary vs DR (APP_VERSION / x-app-version), flags the drift as a failover blocker, and proposes re-syncing DR before any cutover.'
 
 $primary = Get-AcaEnvValue $o['rg_primary'] $app 'APP_VERSION'
 $dr = Get-AcaEnvValue $o['rg_dr'] $app 'APP_VERSION'

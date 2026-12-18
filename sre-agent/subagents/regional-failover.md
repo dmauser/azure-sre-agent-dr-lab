@@ -13,13 +13,14 @@ Every `az` command must include `--subscription {{subscription_id}}`.
 Each `dr-lab-*` alert **rule** opens its **own** incident thread (the reinvestigation cooldown only merges re-fires of
 the *same* rule), so one regional event (S05) produces up to three threads running this subagent. Exactly **one** of
 them — the owner — runs the runbook and raises approval cards; the others correlate and stop. Ownership is decided
-from live alert state, so it needs no write and no approval and every thread reaches the same answer:
+from live alert state, so it needs no write and no approval and every thread reaches the same answer (alerts a person
+has **Closed** are excluded even while their condition still reads Fired — they were handled):
 
 ```
-az graph query -q "alertsmanagementresources | where type =~ 'microsoft.alertsmanagement/alerts' | where name startswith 'dr-lab-' and properties.essentials.monitorCondition == 'Fired' and todatetime(properties.essentials.startDateTime) > ago(2h) | project name, started=tostring(properties.essentials.startDateTime)" --subscription {{subscription_id}}
+az graph query -q "alertsmanagementresources | where type =~ 'microsoft.alertsmanagement/alerts' | where (name startswith 'dr-lab-' or name startswith 'app-lab-') and properties.essentials.monitorCondition == 'Fired' and properties.essentials.alertState != 'Closed' and todatetime(properties.essentials.startDateTime) > ago(2h) | project name, started=tostring(properties.essentials.startDateTime)" --subscription {{subscription_id}}
 ```
 
-Owner = the **highest-ranked** fired alert (ties: the earliest `started`):
+Owner = the **highest-ranked** fired `dr-lab-*` alert (ties: the earliest `started`; `app-lab-*` rows are only used in Step 0b):
 
 | Rank | Alert rule |
 |---|---|
@@ -29,14 +30,22 @@ Owner = the **highest-ranked** fired alert (ties: the earliest `started`):
 | 4 | `dr-lab-service-health-eastus2`, `dr-lab-real-service-health` |
 | — | `dr-lab-probe-telemetry-missing` never owns and never defers (it is a monitoring problem, handled on its own) |
 
-- **Your alert is the owner** (or the only one fired, or this thread was started by a human chat / P1 request) →
-  continue with Step 1.
-- **Another alert outranks yours** → you are a **correlating thread**. Do Step 1 (triage, read-only) only, run **no**
+- **Your alert is the owner** (or the only one fired) → continue with Step 1.
+- **This thread was started by a P1 trigger or a human chat** → alert threads outrank it. If the query returns any
+  ranked `dr-lab-*` alert, or a failover is already in progress (internal `api` record on `{{apim_dr_private_ip}}`,
+  or DR `orders-api` already warmed for this event), you are an **observer/status thread**: same rules as a
+  correlating thread (read-only Step 1 without item 6, no write, no card), finish with
+  `Regional event owned by <owner alert> thread (fired <time>). Status here only.` and give the status update.
+  Only when no ranked alert has fired does this thread own the event (continue with Step 1, including item 6).
+- **Another alert outranks yours** → you are a **correlating thread**. Do Step 1 (triage, read-only) only — without
+  the A2A call in item 6, which belongs to the owner — run **no**
   write and raise **no** approval card (no warm-up, smoke test, DNS, scaling). Finish with:
   `Correlated with <owner alert> (fired <time>), which owns this regional event. Signals from this alert: <yours>.
   No action taken here — approvals and the failover report are in the <owner alert> thread.`
   If the internal path already resolves to `{{apim_dr_private_ip}}`, say so.
 - A human in this thread can override explicitly ("take over the failover here"); then you become the owner.
+- `app-lab-*` alerts never own a regional event: East US 2 ones belong to the ops agent, Central US ones to
+  `app-incident-investigator-cus` on this agent. They do not change the ranking above.
 
 **Re-run the query immediately before proposing *every* approval-gated action** in Step 3: the warm-up, **the smoke
 test** (a VM run-command is approval-gated too) and the DNS swap. Do not reuse an earlier result, even one from a
@@ -46,6 +55,26 @@ internal-unreachable alert 1–3 minutes later). Start the message that proposes
 outranked, propose nothing further, post `Handing off to <owner alert>, which fired at <time> and outranks this
 alert. Completed here: <steps done>. Deny any card still pending in this thread.` and stop; the owner skips any step
 that is already done (DR already warm, DNS already on DR).
+
+## Step 0b — In-region short-circuit (owner/P1 thread only, read-only, before Step 1)
+
+An app fault in a **reachable** East US 2 (crash loop, replicas 0, extreme latency ≥8 s) can also fire
+`dr-lab-api-unreachable-*` / `dr-lab-internet-origin-degraded`. Do not run a parallel triage for it. Apply the
+**in-region test** (same wording as `app-incident-investigator`):
+
+1. **Regional** if any independent East US 2 platform signal exists: Service Health Active for `eastus2` (simulated or
+   real), a `Deny` rule on the primary APIM NSG (`chaos-*`) or AGW NSG (`s05-*`), on-prem↔primary peering not
+   `Connected`, or the ops agent unreachable → continue with Step 1.
+2. Otherwise **in-region** if the East US 2 gateway is **answering now** — run the "East US 2 gateway answering"
+   query from `dr-lab-context` (last 5 min, latest row per `Target` answered by `ApimRegion == "East US 2"` and ≥50 %
+   of rows answered). Do **not** use a 10–30 min window or `ApiManagementGatewayLogs` row counts for this: they still
+   contain pre-outage traffic.
+3. Otherwise **regional** → continue with Step 1.
+
+If **in-region**: no A2A call, no write, no card. Post one message and stop:
+`In-region East US 2 app fault (gateway answering, no platform signal) — owned by ops agent / app-incident-investigator
+(<app-lab-*-eus2 incident, or "no app-lab incident yet: needs ops triage">). No failover. Re-evaluate here only if a
+platform signal appears or the gateway stops answering.` A human can override ("treat as regional").
 ## Step 1 — Triage the signal (read-only, ≤5 minutes)
 
 1. Identify the trigger: alert name/severity/fired time, or the incident payload. Note the start time `T0`.
@@ -54,12 +83,14 @@ that is already done (DR already warm, DNS already on DR).
    ApiProbe_CL
    | where TimeGenerated > ago(30m) and Target in ("internal", "internet")
    | summarize Total=count(), Ok=countif(Status==200), ConnFail=countif(Status==0),
-               S5xx=countif(Status>=500), S401_403=countif(Status in (401,403)),
+               GwFail=countif(Status>=500 and isempty(AppVersion)), App5xx=countif(Status>=500 and isnotempty(AppVersion)), S401_403=countif(Status in (401,403)),
                ApimRegions=make_set(ApimRegion), ResolvedIps=make_set(ResolvedIp)
        by Target, bin(TimeGenerated, 5m)
    | order by TimeGenerated asc, Target asc
    ```
-   Only `internal`/`internet` are regional signals. `Target == "client-app"` (app-registration probe) and the
+   Only `internal`/`internet` are regional signals. `ConnFail` and `GwFail` (5xx without `x-app-version`: the gateway
+   could not reach the backend) are regional-type failures; `App5xx` (5xx carrying `AppVersion`) means the backend
+   answered — an application fault, owned by the app investigator. `Target == "client-app"` (app-registration probe) and the
    `app-lab-client-*` identity alerts are global identity signals owned by the ops agent — ignore them here.
 3. **Service Health evidence**:
    ```kusto
@@ -78,10 +109,17 @@ that is already done (DR already warm, DNS already on DR).
    - `az apim show -n {{apim_dr_name}} -g {{rg_dr}} --query "{state:provisioningState,sku:sku.name}" -o json --subscription {{subscription_id}}`
    - NSG deny rules on the primary APIM subnet: `az network nsg rule list -g {{rg_primary}} --nsg-name {{apim_primary_nsg}} --query "[?access=='Deny'].{name:name,priority:priority,src:sourceAddressPrefixes}" -o table --subscription {{subscription_id}}`
    - Peering state: `az network vnet peering list -g {{rg_onprem}} --vnet-name {{onprem_vnet_name}} --query "[].{name:name,state:peeringState}" -o table --subscription {{subscription_id}}`
-6. Optional: ask the ops agent over A2A (`RemoteAgent`, read-only question): "Do you see application-level
-   errors, a recent revision or config change for orders-api in East US 2?" If the call is refused, errors or has
-   not answered within ~2 minutes, record "ops agent (East US 2) unreachable" as a signal and continue: never wait
-   on the ops agent.
+6. **Ask the ops agent over A2A — required in the owner thread** (correlating threads skip this item so the ops
+   agent is asked once per event). Call `RemoteAgent` **exactly once**, even when the other signals already agree,
+   with this read-only question: "Read-only check from the DR agent: do you see application-level errors, a recent
+   revision or config change for orders-api in East US 2? Answer in 3 lines; change nothing." Before the call, post
+   `A2A → ops agent: asking for an app-level cause (time-box 2 min)`. Time-box it to **~2 minutes**: if the call is
+   refused, errors or has not answered by then, record "ops agent (East US 2) unreachable: <reason>" as a signal and
+   continue. Never retry, never wait longer, and never let the call block Step 2 or the runbook. A refusal
+   (`access_denied`, link disabled) is what a lost primary region looks like — the lab's S05 drill disables the
+   link on purpose — so treat it as a regional signal and do not recommend permission or A2A-link changes during
+   the incident. Put the outcome
+   (answer summary or the refusal/error) in the report's `Ops agent (A2A)` row.
 
 ## Step 2 — Decide
 
@@ -92,7 +130,7 @@ that is already done (DR already warm, DNS already on DR).
 | Service Health **advisory**/incident for `eastus2`, probes healthy | Risk, no impact | Prepare: run the DR readiness checks (subagent `dr-readiness` rules), propose scaling DR to 1 replica; **no DNS change** |
 | 401/403 | Identity/token | Not regional — report, hand to ops |
 | `app-lab-client-*` alert, or `ApiProbe_CL` rows with `Target == "client-app"` failing at `AuthStage` `keyvault`/`token`/`api` (401) | Application identity (app registration / Key Vault secret) — **global** | **Ignore**: owned by the ops agent (`app-incident-investigator`). Entra ID is global, so failover cannot help; never propose a failover or a DNS change for it |
-| 5xx with healthy gateway / recent app change | Application | Not regional — hand to ops agent (`app-incident-investigator`) |
+| 5xx with healthy gateway / recent app change (Step 0b in-region test) | Application (in-region) | Not regional. **East US 2** → owned by the ops agent through its own `app-lab-*-eus2` alert/incident (report it; never send it a write request over A2A). **Central US** → `app-incident-investigator-cus` on this agent. No failover, no DNS change |
 | Internal path already resolving to `{{apim_dr_private_ip}}` | Already failed over | Verify DR serving, monitor primary for failback |
 | `dr-lab-probe-telemetry-missing` (no `ApiProbe_CL` rows) | Monitoring blind spot, **not** evidence of an outage | Check the probe VM (`systemctl status api-probe.timer` via run-command), use gateway logs (`ApiManagementGatewayLogs`), Front Door health-probe logs and the availability test instead; never fail over on missing telemetry alone |
 
@@ -100,7 +138,15 @@ State the classification, the signals you used (with numbers and times), and the
 
 ## Step 3 — Internal failover runbook (each write needs approval)
 
-1. **Warm the DR backend** (pilot light → active). Re-run the Step 0 owner check first.
+**Hard gate — classification before the first write.** The approval card shows only the raw command, blocks the
+thread until a person clicks it, and the approver must see why the write is needed. So before the **first** write
+tool call, post a standalone message that starts with `**Classification:**` and contains the Step 2 classification,
+the signals table (numbers and times), the A2A outcome (or `A2A: pending`) and the confidence. Do not put the write
+call in the same turn as that message or as the owner re-check. If you are about to call a write tool and have not
+posted that message in this thread, post it first — this includes the "re-run the owner check" step below.
+
+1. **Warm the DR backend** (pilot light → active). Re-run the Step 0 owner check first, then confirm the
+   `**Classification:**` message is already in the thread (post it now if not) before proposing the write.
    `az containerapp update -n orders-api -g {{rg_dr}} --min-replicas 1 --subscription {{subscription_id}}`
    (If DR is already at `min >= 1`, skip this write — never lower it.)
    Verify: `az containerapp show -n orders-api -g {{rg_dr}} --query "{min:properties.template.scale.minReplicas,rev:properties.latestReadyRevisionName,running:properties.runningStatus,env:properties.template.containers[0].env}" -o json --subscription {{subscription_id}}`
@@ -163,7 +209,7 @@ if only the internal path was impacted — that is valid).
 | Internet probe served by | East US 2 / Central US | |
 | Front Door origin agw-eus2 health | x% | |
 | Service Health eastus2 | <TrackingId / none> | |
-| Ops agent (A2A) | answered / unreachable | |
+| Ops agent (A2A) | answered: <summary> / unreachable: <reason> | |
 ### Actions (approved by / time)
 1. DR container app min replicas 0 → 1
 2. Smoke test DR gateway: health=200, orders=200, Central US

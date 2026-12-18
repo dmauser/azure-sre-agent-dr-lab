@@ -54,13 +54,14 @@ Write-Step '3. Primary APIM unreachable (S01, script mode)'
 Write-Step '4. Service Health incident (S02)'
 & $s02
 
-Set-ScenarioState 'S05' @{ injectedAt = (Get-Date).ToUniversalTime().ToString('o') }
+$injectedAt = (Get-Date).ToUniversalTime().ToString('o')
+Set-ScenarioState 'S05' @{ injectedAt = $injectedAt }
 
 Write-Step '5. East US 2 SRE agent (sre-ops-eus2) unavailable'
 if ($OpsAgentDown) {
     if ($o['sre_ops_agent_endpoint']) {
         & (Join-Path $PSScriptRoot '..\..\scripts\set-a2a-connection.ps1') -Link drToOps -State Disabled
-        Set-ScenarioState 'S05' @{ opsAgentDown = $true }
+        Set-ScenarioState 'S05' @{ injectedAt = $injectedAt; opsAgentDown = $true }
     } else { Write-Warn2 'SRE agents not deployed; nothing to disable.' }
 } else {
     Write-Info  'Narrated: sre-ops-eus2 stays reachable over A2A. Drive the incident from sre-dr-cus only (Central US).'

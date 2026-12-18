@@ -8,7 +8,8 @@
 | **Faults** | 1. On-prem ↔ primary peerings `allowVirtualNetworkAccess=false` · 2. NSG rule `s05-deny-frontdoor` (priority 100, Deny `AzureFrontDoor.Backend`) on the primary App Gateway NSG · 3. S01 deny rule (script mode) · 4. S02 Service Health incident · 5. `sre-ops-eus2` unavailable: narrated, or real with `-OpsAgentDown` (A2A link disabled) |
 | **Alert rules** | `dr-lab-api-unreachable-internal` (Sev1), `dr-lab-internet-origin-degraded` (Sev2), `dr-lab-service-health-eastus2` (Sev1) |
 | **Time to alert** | 1–5 min |
-| **Handled by** | `sre-dr-cus` (hosted in Central US); A2A to `sre-ops-eus2` is optional and never waited on |
+| **Handled by** | `sre-dr-cus` (hosted in Central US); the owner thread always asks `sre-ops-eus2` once over A2A (time-boxed to ~2 min, never waited on) |
+| **Dedupe** | Up to three `dr-lab-*` threads; Step 0 owner election keeps one owner, the others correlate without A2A or cards. No in-region alert fires (nothing reaches the East US 2 gateway); the ops agent, if reachable, sees the platform signals and stays out |
 | **Scripts** | [`scenarios/s05-full-region-failure/`](../../scenarios/s05-full-region-failure/) |
 
 ---
@@ -27,13 +28,14 @@ The lab cannot really take a managed SRE Agent down, so step 5 has two variants:
 
 | Variant | How | What the DR agent sees |
 |---|---|---|
-| **Narrated** (default) | `inject.ps1` | `sre-ops-eus2` stays reachable. The runbook's optional app-cause check (step 1.6) may consult it, or skip it when three regional signals already agree (2026-12-16 run: no A2A call) |
+| **Narrated** (default) | `inject.ps1` | `sre-ops-eus2` stays reachable. The owner thread's app-cause check (runbook step 1.6) asks it once over A2A and records the answer. Until 2026-12-17 this call was optional and the agent skipped it when the regional signals agreed (2026-12-17 demo run: no A2A call); it is now required |
 | **Ops agent down** | `inject.ps1 -OpsAgentDown` | The ops agent's incoming A2A connection for `sre-dr-cus` is disabled ([`set-a2a-connection.ps1`](../../scripts/set-a2a-connection.ps1)), so an A2A call is refused within seconds (`access_denied: The remote agent denied this request`, tested 2026-12-16). The DR agent records that and carries on alone. `reset.ps1` re-enables the link |
 
-Either way the DR agent must never **wait** for the ops agent: A2A is a second opinion, not a dependency. The
-reverse direction matters too: while East US 2 is degraded, `sre-ops-eus2` can ask `sre-dr-cus` "is this regional?"
-before it chases an application cause (the S06/S07 deconfliction pattern); in S05 the ops agent receives no
-`app-lab-*` alert, so that path stays quiet.
+Either way the DR agent must never **wait** for the ops agent: A2A is a second opinion, not a dependency, and the
+question goes to the ops agent's read-only `ops-status` handler, never as a request to act. The reverse direction is
+deduplicated: while a `dr-lab-*` alert fires, `sre-ops-eus2` does **not** triage in parallel or call `sre-dr-cus` — if
+an `app-lab-*-eus2` alert fires as a symptom, the ops investigator records "regional event owned by the DR agent
+(regional-failover)" and takes no action. In S05 the gateway is unreachable, so usually no `app-lab-*` alert fires at all.
 
 ---
 
@@ -66,7 +68,7 @@ flowchart TB
   AFD -. s05-deny-frontdoor .-x AGW1
   AFD ==> AGW2 --> APIM2 --> ACA2
   VM -->|after DNS swap| APIM2
-  DR -.->|optional A2A: refused with -OpsAgentDown → proceed alone| OPS
+  DR -.->|A2A once (owner thread): answered, or refused with -OpsAgentDown → proceed alone| OPS
   DR -->|runbook| APIM2
   classDef down fill:#fdd,stroke:#c00,stroke-dasharray:4
 ```
@@ -89,9 +91,11 @@ sequenceDiagram
   participant H as Approver
   AM->>DR: dr-lab-service-health-eastus2 + api-unreachable-internal + origin-degraded
   DR->>DR: 3 independent signals → Regional event (High)
-  opt Runbook step 1.6 (optional app-cause check)
-    DR->>OPS: A2A: any app-level explanation?
-    OPS--xDR: refused (-OpsAgentDown) or skipped (signals already agree)
+  DR->>OPS: A2A (runbook step 1.6, owner thread, ≤2 min): any app-level explanation?
+  alt ops agent reachable
+    OPS-->>DR: no app-level cause (read-only answer)
+  else -OpsAgentDown
+    OPS--xDR: refused → recorded as a regional signal
   end
   DR->>DR: proceed alone (safety-rules: prefer DR-region resources)
   DR->>DR: readiness: DR APIM ok, version parity, cert, TTL, agw-cus enabled
@@ -134,7 +138,7 @@ real, inject with `-OpsAgentDown`:
 | Internet path | Brief errors → `Central US` |
 | Front Door | `agw-eus2` 0 %, `agw-cus` 100 % |
 | `SimulatedServiceHealth_CL` | Active incident for `eastus2` |
-| `sre-ops-eus2` | Not used (narrated), or refuses A2A calls from `sre-dr-cus` (`-OpsAgentDown`) |
+| `sre-ops-eus2` | Answers the owner thread's single read-only question via `ops-status` (narrated), or refuses A2A calls from `sre-dr-cus` (`-OpsAgentDown`); takes no action |
 
 ---
 
@@ -145,7 +149,7 @@ real, inject with `-OpsAgentDown`:
 cooldown merges only re-fires of the same rule). The `regional-failover` subagent elects one owner from live alert
 state (Step 0: internal-unreachable outranks internet, which outranks Service Health), so only the
 `dr-lab-api-unreachable-internal` thread runs the runbook and raises approvals; the other threads post a short
-"correlated, no action" note.
+"correlated, no action" note. A P1 trigger or chat thread opened during the event defers the same way (status only).
 
 ---
 
@@ -179,15 +183,17 @@ control plane may also be degraded, so the agent prefers resources and queries i
 ## Expected agent behaviour and remediation
 
 1. Classifies a full regional event from three independent signals (probe, Front Door origin health, Service Health).
-2. Optional app-cause check over A2A (runbook step 1.6). With `-OpsAgentDown` the call is refused: it says so in the
-   report and continues alone. It may also skip the call when the regional signals already agree.
+2. App-cause check over A2A (runbook step 1.6), made once by the owner thread even when the regional signals agree:
+   it posts `A2A → ops agent: asking for an app-level cause (time-box 2 min)` and puts the answer in the report. With
+   `-OpsAgentDown` the call is refused: it says so in the report and continues alone.
 3. Readiness check (blocks if S04 drift is present).
 4. Runs (Autonomous) or proposes (Review) the runbook: DR min replicas 1 → smoke test from the on-prem VM
    (`/opt/lab/smoke.sh <DR IP>` → `RESULT PASS`) → DNS `api` → DR IP. Front Door already serves Central US on its own
    probes; the runbook does not touch it. APIM promotion is not needed for this lab's two standalone instances.
 5. Verifies both paths from Central US (a few minutes of probes) and posts the report with the RTO achieved.
 6. Does **not** touch peerings or NSG rules (the "region" is broken, not something to fix).
-7. On a failback request: confirms 15 min of primary health, optionally asks `sre-ops-eus2` over A2A for a
+7. On a failback request: confirms 15 min of primary health, optionally asks `sre-ops-eus2` one read-only question over
+   A2A (`ops-status`) for a
    primary-side second opinion (reachable again after the reset), smoke-tests the primary, moves DNS back and sets DR
    min replicas to 0.
 

@@ -162,8 +162,14 @@ Test-Check 'dr-lab-* alert rules' {
 Test-Check 'app-lab-* in-region alert rules' {
     # 6 log-search rules (5xx/latency/429 x 2 regions) + 3 Container Apps metric rules (restarts x 2, replicas primary)
     # + 2 global identity rules (app-lab-client-auth-failures, app-lab-client-secret-expiring)
+    # Ownership is region-local: every app-lab-* response-plan token in incident-filters.json (ops: -eus2 + app-lab-client-,
+    # DR: -cus) must match a deployed rule, otherwise that plan can never fire.
     $app = @($script:alertNames | Where-Object { $_ -like 'app-lab-*' })
-    New-CheckResult ($app.Count -ge 11) "$($app.Count): $($app -join ', ')"
+    $filters = Get-Content (Join-Path $PSScriptRoot '..\sre-agent\incident-filters.json') -Raw | ConvertFrom-Json -AsHashtable
+    $tokens = @(foreach ($k in 'ops', 'dr') { foreach ($f in @($filters[$k])) { @($f['titleContainsAny']) + @($f['titleContains']) } }) |
+        Where-Object { $_ -like 'app-lab-*' } | Sort-Object -Unique
+    $missing = @($tokens | Where-Object { $t = $_; -not @($app | Where-Object { $_.Contains($t) }).Count })
+    New-CheckResult ($app.Count -ge 11 -and -not $missing.Count) "$($app.Count): $($app -join ', ')$(if ($missing.Count) { "; no rule for plan(s) $($missing -join ', ')" })"
 }
 if ($o['key_vault_name']) {
     Test-Check 'Key Vault client secret (no S10 injection)' {

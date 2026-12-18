@@ -249,8 +249,9 @@ subscription scope and works in shared subscriptions.
 
 ## Section 6: In-region health (S06–S09)
 
-Use this section when the region is **up but misbehaving**: health probes stay green, nobody fails over, and the ops
-agent (`sre-ops-eus2`) fixes the problem in place. Every log panel reads `ApiManagementGatewayLogs` filtered to
+Use this section when the region is **up but misbehaving**: health probes stay green, nobody fails over, and the
+region's own agent fixes the problem in place — the ops agent (`sre-ops-eus2`) for East US 2 (`-eus2` alerts), the DR
+agent's `app-incident-investigator-cus` (`sre-dr-cus`) for Central US (`-cus` alerts, only once it carries traffic). Every log panel reads `ApiManagementGatewayLogs` filtered to
 `ApiId == 'orders-api'`, so it reflects real consumer calls through each regional gateway.
 
 | Item | Source | What it shows |
@@ -291,7 +292,7 @@ gateways validate the same tokens — so failing over cannot help.
 | `identity-secret-expiry` | `ApiProbe_CL`, latest row with `SecretExpiresInDays >= 0` | Days until the newest Key Vault version expires: red ≤ 14 (the `app-lab-client-secret-expiring` threshold), amber ≤ 30, green otherwise. Baseline ≈ 730 days; **S10 `-Mode Expiring`** drops it to the injected value while calls stay `OK` |
 | `identity-success` | `ApiProbe_CL`, `client-app` | Success % per time bin. **S10 `-Mode BadRotation`** drops it to 0 within one probe interval, while the internal / internet lines in section 2 stay at 0 % errors |
 | `identity-failures` | `ApiProbe_CL`, `client-app`, `Status != 200` | Failures grouped by `Stage`, HTTP status and AADSTS code, with first / last time, a sample error and the meaning: `AADSTS7000215` invalid secret (bad rotation or revoked credential), `AADSTS7000222` expired secret, `AADSTS700016` app not found, `AADSTS7000112` app disabled, `AADSTS500011` API service principal not found, `api` + 401 = token rejected by `validate-jwt` (`Orders.Read` role missing). `(not ingested yet)` = rows written before the new columns reached the table (DCR propagation lag) |
-| `identity-alerts` | Azure Resource Graph `alertsmanagementresources`, rule name starts with `app-lab-client-` | Fired / resolved, duration, severity and monitor condition of `app-lab-client-auth-failures` (Sev2) and `app-lab-client-secret-expiring` (Sev3). Both are routed to the ops agent (response plan `app-lab-inregion`); the DR agent stays quiet |
+| `identity-alerts` | Azure Resource Graph `alertsmanagementresources`, rule name starts with `app-lab-client-` | Fired / resolved, duration, severity and monitor condition of `app-lab-client-auth-failures` (Sev2) and `app-lab-client-secret-expiring` (Sev3). Both are routed to the ops agent (response plan `app-lab-client`; identity is global, so never to the DR agent); the DR agent stays quiet |
 
 The same two alerts also appear in section 6 (`inregion-alerts`) with *Region* `global` and *Scenario* `S10 app identity`.
 

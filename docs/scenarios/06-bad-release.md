@@ -9,8 +9,10 @@
 | **Alert rule** | `app-lab-orders-5xx-eus2` (Sev2) |
 | **Time to symptom** | 30–60 s (new revision becomes ready) |
 | **Time to alert** | ~5–12 min (gateway-log ingestion + 5-min evaluation over a 10-min window) |
-| **Handled by** | `sre-ops-eus2` → subagent `app-incident-investigator` (response plan `app-lab-inregion`) |
+| **Handled by** | East US 2: `sre-ops-eus2` → subagent `app-incident-investigator` (response plan `app-lab-orders-5xx-eus2`) |
+| **Central US** | The same alert in Central US (`app-lab-orders-5xx-cus`) is handled by the DR agent `sre-dr-cus` → subagent `app-incident-investigator-cus` (response plan `app-lab-orders-5xx-cus`). To exercise it, fail over first: the inject targets the primary and `lab-load` goes through the active region |
 | **Failover?** | **No** — fix in place (rollback) |
+| **Dedupe** | Only `app-lab-orders-5xx-eus2` fires: the probe calls `listOrders`, app 500s carry `x-app-version` and are excluded from `dr-lab-api-unreachable-*`, `/health/deep` stays green. DR opens no incident; if a `dr-lab-*` alert did fire, `regional-failover` Step 0b stands down (gateway answering) |
 | **Scripts** | [`scenarios/s06-bad-release/`](../../scenarios/s06-bad-release/) |
 
 ---
@@ -23,8 +25,9 @@ is green, App Gateway and Front Door are happy — so nothing regional moves, an
 
 This is the most common production incident there is, and the wrong answer is expensive: failing over a region for a
 bad release spends the DR posture (and an hours-long failback) on a problem that a one-line rollback fixes — and if
-the same release is in both regions, it does not even help. The ops agent owns it: it correlates the 5xx with the new
-revision and proposes the rollback. The DR agent stays out.
+the same release is in both regions, it does not even help. The ops agent owns it in East US 2: it correlates the 5xx
+with the new revision and proposes the rollback. The DR agent's `regional-failover` stays out (the same alert in
+Central US, `-cus`, goes to the DR agent's `app-incident-investigator-cus`, which also fixes it in place).
 
 ---
 
@@ -58,7 +61,7 @@ flowchart LR
   ACA1 --> CL[(ContainerAppConsoleLogs_CL<br/>ERROR 1.4.0 … TypeError)]
   GL --> AL[app-lab-orders-5xx-eus2<br/>Sev2]
   AL --> OPS[sre-ops-eus2 · app-incident-investigator]
-  OPS -.A2A read-only: regional?.-> DR[sre-dr-cus · dr-status]
+  OPS -.A2A read-only, grey zone only: regional?.-> DR[sre-dr-cus · dr-status]
   OPS -->|proposes, human approves| RB[rollback: revision copy<br/>or env rollback]
   AFD[Front Door /health/deep] -->|healthy| AGW1[agw-eus2]
 ```
@@ -84,8 +87,10 @@ sequenceDiagram
   A-->>L: getOrder ~40 % HTTP 500
   AM->>OPS: app-lab-orders-5xx-eus2 (Sev2) after ~5–12 min
   OPS->>OPS: gateway logs by operation, revision list, console logs, activity log
-  OPS-)DR: A2A: "is East US 2 a regional event?"
-  DR--)OPS: NO — probes green, Front Door healthy, East US 2 serving
+  opt grey zone only (no dr-lab-* visible, probes unclear)
+    OPS-)DR: A2A: "is East US 2 a regional event?"
+    DR--)OPS: NO — probes green, Front Door healthy, East US 2 serving
+  end
   OPS->>H: Bad release 1.4.0. Proposed: roll back to previous revision (+ rollback of the rollback)
   H-->>OPS: approve
   OPS->>A: az containerapp revision copy --from-revision <previous>
@@ -143,13 +148,15 @@ The Scenario Controller ([CONTROLLER.md](../CONTROLLER.md)) exposes the same inj
 
 | Alert | Severity | Condition (per region, over `ApiManagementGatewayLogs`, `ApiId == "orders-api"`) |
 |---|---|---|
-| **`app-lab-orders-5xx-<eus2\|cus>`** | **Sev2** | `Total >= 20` and `Errors (ResponseCode >= 500) >= 10` and `Errors / Total >= 5 %` |
+| **`app-lab-orders-5xx-<eus2\|cus>`** | **Sev2** | `Total >= 20` and `Errors (ResponseCode >= 500 and BackendResponseCode >= 500, i.e. returned by the backend) >= 10` and `Errors / Total >= 5 %` |
 | `app-lab-orders-latency-<eus2\|cus>` | Sev3 | `Total >= 20` and p95 `TotalTime > 1000` ms |
 | `app-lab-orders-throttled-<eus2\|cus>` | Sev3 | `>= 10` responses with `ResponseCode == 429` |
 
 All six log-search `app-lab-*` rules evaluate every 5 minutes (`PT5M`) over a 10-minute window (`PT10M`), are scoped
-to one region's APIM, auto-mitigate when the condition clears, and are picked up by the ops agent's response plan
-`app-lab-inregion` (title contains `app-lab-`, Sev2/Sev3, Review mode). The DR agent's plan only matches `dr-lab-`.
+to one region's APIM, auto-mitigate when the condition clears, and are routed region-locally (Sev2/Sev3, Review mode,
+one response plan per rule name): `app-lab-orders-*-eus2` to the ops agent's `app-incident-investigator`,
+`app-lab-orders-*-cus` to the DR agent's `app-incident-investigator-cus`. The DR agent's `dr-lab-regional` plan only
+matches `dr-lab-`.
 The three Container Apps metric rules (`app-lab-orders-restarts-*`, `app-lab-orders-replicas-eus2`) stay quiet: a bad
 release neither restarts nor removes replicas.
 
@@ -226,7 +233,9 @@ operation, application stack trace naming the new version, regional signals gree
 2. Lists revisions and env vars of the primary app: new revision, `APP_VERSION 1.4.0`, `FAULT_ERROR_RATE` set (a
    `FAULT_*` variable is never part of a good release), and the previous revision with `1.0.0`.
 3. Pulls the console log error line and the activity-log write that created the revision.
-4. Asks `sre-dr-cus` over A2A (read-only) whether East US 2 is a regional event → **No**.
+4. Applies the in-region test: no platform signal, East US 2 gateway answering, probes green → in-region, **no A2A
+   call**. It asks `sre-dr-cus` (read-only, once) only in the grey zone: no `dr-lab-*` alert visible and the probes
+   unclear.
 5. Proposes **one** change with blast radius and rollback. The app runs in **single revision mode**, so traffic
    weights do not apply — the rollback is to make the previous template the active one:
    - `az containerapp revision copy -n orders-api -g rg-drlab-primary-eus2 --from-revision <previous-revision>`
@@ -297,7 +306,7 @@ Classification: BAD RELEASE — confidence High (in-region, fix in place; no fai
 | 14:03–14:15| Gateway logs, listOrders                 | 71 calls, 0 x 5xx                                |
 | 14:04      | Console log                              | ERROR 1.4.0 ... TypeError ... OrderMapper.toDto  |
 | 14:15      | Probes / Front Door                      | 100 % OK / agw-eus2 healthy                      |
-| 14:16      | sre-dr-cus (A2A)                         | No regional event; East US 2 serving             |
+| 14:16      | sre-dr-cus (A2A)                         | Not asked (probes green, not a grey zone)        |
 
 Root cause: release 1.4.0 fails on order lookups. Previous revision orders-api--0000006 (1.0.0) was healthy.
 Proposed change (approve): az containerapp revision copy -n orders-api -g rg-drlab-primary-eus2 --from-revision orders-api--0000006

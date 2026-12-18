@@ -24,7 +24,7 @@ Write-ScenarioBanner -Id 'S10' -Title 'App registration failure (global identity
     -Expected 'client-app probe back to AuthStage=ok within ~2 minutes; app-lab-client-* alerts resolve.'
 
 Write-Step 'Entra app registration credential'
-$creds = @(Invoke-AzAd @('ad', 'app', 'credential', 'list', '--id', $appId))
+$creds = @(Invoke-AzAd @('ad', 'app', 'credential', 'list', '--id', $appId) | Where-Object { $_ })
 $lab = @($creds | Where-Object { $_['displayName'] -eq 'lab-client-credentials' })
 if (-not $lab.Count) {
     Write-Warn2 "App $appId has no 'lab-client-credentials' secret - re-issuing it with a targeted terraform apply"

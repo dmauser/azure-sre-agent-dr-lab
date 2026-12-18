@@ -25,5 +25,5 @@ if ($prior) {
     Write-Ok 'getOrder operation policy deleted'
 } else { Write-Ok 'No getOrder operation policy (already clean)' }
 if (-not $KeepLoad) { Stop-VmLoad $o }
-if (-not $KeepAlerts) { Close-LabAlerts 'app-lab-orders-throttled' }  # alertState stays Acknowledged otherwise (see TROUBLESHOOTING)
+if (-not $KeepAlerts) { Close-LabAlerts 'app-lab-orders-throttled-eus2' }  # alertState stays Acknowledged otherwise (see TROUBLESHOOTING)
 Set-ScenarioState 'S08' @{ resetAt = (Get-Date).ToUniversalTime().ToString('o') }

@@ -9,8 +9,10 @@
 | **Alert rule** | `app-lab-orders-throttled-eus2` (Sev3) |
 | **Time to symptom** | Immediate (first minute of load) |
 | **Time to alert** | ~5–12 min (gateway-log ingestion + 5-min evaluation over a 10-min window) |
-| **Handled by** | `sre-ops-eus2` → subagent `app-incident-investigator` (response plan `app-lab-inregion`) |
+| **Handled by** | East US 2: `sre-ops-eus2` → subagent `app-incident-investigator` (response plan `app-lab-orders-throttled-eus2`) |
+| **Central US** | The same alert in Central US (`app-lab-orders-throttled-cus`) is handled by the DR agent `sre-dr-cus` → subagent `app-incident-investigator-cus` (response plan `app-lab-orders-throttled-cus`). To exercise it, fail over first: the inject targets the primary and `lab-load` goes through the active region |
 | **Failover?** | **No** — fix in place (remove the drifted policy) |
+| **Dedupe** | Only `app-lab-orders-throttled-eus2` fires: the limit is on `getOrder` while the probe calls `listOrders`, 429s are excluded from `dr-lab-api-unreachable-*`, and `/health/deep` stays green. DR opens no incident |
 | **Scripts** | [`scenarios/s08-apim-throttling/`](../../scenarios/s08-apim-throttling/) |
 
 ---
@@ -139,12 +141,13 @@ The Scenario Controller ([CONTROLLER.md](../CONTROLLER.md)) exposes the same inj
 
 | Alert | Severity | Condition (per region, over `ApiManagementGatewayLogs`, `ApiId == "orders-api"`) |
 |---|---|---|
-| `app-lab-orders-5xx-<eus2\|cus>` | Sev2 | `Total >= 20` and `Errors (ResponseCode >= 500) >= 10` and `Errors / Total >= 5 %` |
+| `app-lab-orders-5xx-<eus2\|cus>` | Sev2 | `Total >= 20` and `Errors (ResponseCode >= 500 and BackendResponseCode >= 500, i.e. returned by the backend) >= 10` and `Errors / Total >= 5 %` |
 | `app-lab-orders-latency-<eus2\|cus>` | Sev3 | `Total >= 20` and p95 `TotalTime > 1000` ms |
 | **`app-lab-orders-throttled-<eus2\|cus>`** | **Sev3** | `>= 10` responses with `ResponseCode == 429` |
 
-All `app-lab-*` rules: evaluated every 5 min over 10 min (`PT5M` / `PT10M`), auto-mitigate, handled by the ops
-response plan `app-lab-inregion`.
+All `app-lab-orders-*` rules: evaluated every 5 min over 10 min (`PT5M` / `PT10M`), auto-mitigate, handled
+region-locally: `-eus2` by the ops agent (`app-incident-investigator`), `-cus` by the DR agent
+(`app-incident-investigator-cus`).
 
 | T + | Event |
 |---|---|

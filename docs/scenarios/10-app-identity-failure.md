@@ -9,8 +9,9 @@
 | **Alert rule** | `app-lab-client-auth-failures` (Sev2) · `app-lab-client-secret-expiring` (Sev3) — both tagged `regionRole = global` |
 | **Time to symptom** | Next client-app probe run (≤ 30 s); `CredentialRevoked` 1–3 min (Entra propagation) |
 | **Time to alert** | ~3–6 min (`client-auth-failures`) · ~5–15 min (`client-secret-expiring`) |
-| **Handled by** | `sre-ops-eus2` → subagent `app-incident-investigator` (response plan `app-lab-inregion`) |
+| **Handled by** | `sre-ops-eus2` → subagent `app-incident-investigator` (response plan `app-lab-client`). Identity is global, so it stays ops-owned in both regions; the DR agent's `app-incident-investigator-cus` does not handle it |
 | **Failover?** | **No** — and it would not help: identity is global, both regions fail identically |
+| **Dedupe** | Only `app-lab-client-*` fire: `dr-lab-*` rules read only the `internal`/`internet` probes, and the client rule ignores `Status 0`/5xx/429. `regional-failover` ignores `app-lab-client-*`; never A2A to DR |
 | **Scripts** | [`scenarios/s10-app-identity-failure/`](../../scenarios/s10-app-identity-failure/) |
 
 ---
@@ -248,8 +249,8 @@ the classification hint before it opens a query.
 | **`app-lab-client-auth-failures`** | **Sev2** | every 1 min over 5 min | `Failures >= 3` and `Failures / Total >= 50 %`, where a failure is a **credential** rejection: `AuthStage` `keyvault` or `token` with a 4xx status (except 429), or `api` with 401/403. Connectivity failures (`Status 0` timeouts, 5xx, 429) are excluded: a regional outage must not raise a false identity incident. The result carries the failing `AuthStage` and an `Error` sample |
 | **`app-lab-client-secret-expiring`** | **Sev3** | every 5 min over 15 min | `min(SecretExpiresInDays) <= 14` (rows with `-1` ignored) |
 
-Both auto-mitigate and are picked up by the ops agent's response plan `app-lab-inregion` (titles containing
-`app-lab-`, Sev2/Sev3). The DR agent's `dr-lab-*` filter never matches them.
+Both auto-mitigate and are picked up by the ops agent's response plan `app-lab-client` (titles containing
+`app-lab-client-`, Sev2/Sev3). Neither the DR agent's `dr-lab-*` filter nor its `app-lab-orders-*-cus` plans match them.
 
 | T + | `BadRotation` | `Expiring` |
 |---|---|---|

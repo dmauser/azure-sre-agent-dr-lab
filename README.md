@@ -369,8 +369,8 @@ out-of-band.
 | [01](docs/scenarios/01-apim-region-outage.md) | APIM region outage | Chaos Studio NSG deny on primary APIM subnet | `dr-lab-api-unreachable-internal` Sev1, `dr-lab-internet-origin-degraded` | `sre-dr-cus` | Internet auto; internal approved |
 | [02](docs/scenarios/02-service-health-advisory.md) | Service Health event | Simulated Service Health incident, no impact | `dr-lab-service-health-eastus2` Sev1 | `sre-dr-cus` | **No**: prepare only |
 | [03](docs/scenarios/03-major-incident-p1.md) | Major incident P1 | ITSM (ServiceNow-style) webhook → HTTP trigger | `major-incident-p1` | `sre-dr-cus` | Only with evidence |
-| [04](docs/scenarios/04-dr-config-drift.md) | DR config drift | DR `APP_VERSION` stale | Daily `dr-readiness-daily` | `sre-dr-cus` | No: fix drift |
-| [05](docs/scenarios/05-full-region-failure.md) | Full regional failure | Peering cut, Front Door blocked, APIM down, Service Health incident, optional ops-agent loss (`-OpsAgentDown`) | All | `sre-dr-cus` (A2A to ops optional) | Yes |
+| [04](docs/scenarios/04-dr-config-drift.md) | DR config drift | DR `APP_VERSION` stale | On-demand `dr-readiness` check (daily task opt-in) | `sre-dr-cus` | No: fix drift |
+| [05](docs/scenarios/05-full-region-failure.md) | Full regional failure | Peering cut, Front Door blocked, APIM down, Service Health incident, optional ops-agent loss (`-OpsAgentDown`) | All | `sre-dr-cus` (asks ops once over A2A) | Yes |
 
 **In-region (S06–S09)** — the region is up but misbehaving; the ops agent fixes it in place. Front Door, App Gateway
 and the deep health probe only test `/healthz`, so they stay healthy and no `dr-lab-*` alert fires.
@@ -404,8 +404,11 @@ Safety rules (enforced in the agents' prompts and RBAC):
 - **DNS records are never deleted**, only updated.
 - Failback happens only after the primary has been healthy for **15 minutes**.
 - When the primary control plane is degraded, the agents prefer resources in the DR region.
-- In-region incidents (`app-lab-*`) are never failed over: the ops agent asks the DR agent over A2A whether the event
-  is regional, and otherwise proposes one in-place fix (rollback, restart / scale out, policy removal).
+- In-region incidents (`app-lab-*`) are never failed over and are owned region-locally (East US 2 → ops agent,
+  Central US → DR agent): one in-place fix (rollback, restart / scale out, policy removal). While a `dr-lab-*` alert
+  fires, the ops agent defers to the DR agent instead of triaging in parallel.
+- **Agent-to-Agent is read-only**: one question per event, asked only by the owner thread, time-boxed and never
+  retried; handlers (`dr-status` / `ops-status`) never write or call back, and neither agent asks the other to act.
 
 Full catalogue: [docs/scenarios/README.md](docs/scenarios/README.md).
 
@@ -415,11 +418,11 @@ Full catalogue: [docs/scenarios/README.md](docs/scenarios/README.md).
 
 | Agent | Region | Role | Subagents | Triggers |
 |---|---|---|---|---|
-| `sre-ops-eus2` | East US 2 | App incidents, fixed in place (production: ServiceNow) | `app-incident-investigator` | Alerts `app-lab-*` (Sev2/3) → response plan `app-lab-inregion`, chat, A2A |
-| `sre-dr-cus` | Central US | Regional DR owner | `regional-failover`, `dr-readiness`, `dr-status` (read-only A2A) | Alerts `dr-lab-*` (Sev1/2) → response plan, daily readiness task 13:00 UTC, HTTP trigger `major-incident-p1` |
+| `sre-ops-eus2` | East US 2 | East US 2 app incidents + global identity, fixed in place (production: ServiceNow) | `app-incident-investigator`, `ops-status` (read-only A2A) | Alerts `app-lab-orders-*-eus2`, `app-lab-client-*` (Sev2/3) → response plan `app-lab-eus2`, chat, A2A (read-only) |
+| `sre-dr-cus` | Central US | Regional DR owner + Central US app incidents | `regional-failover`, `dr-readiness`, `dr-status` (read-only A2A), `app-incident-investigator-cus` | Alerts `dr-lab-*` (Sev1/2) → `dr-lab-regional`, `app-lab-orders-*-cus` (Sev2/3) → `app-lab-cus`, optional daily readiness task 13:00 UTC (`-EnableReadinessSchedule`), HTTP trigger `major-incident-p1` |
 
 Configuration-as-code lives in [`sre-agent/`](sre-agent/): common prompts, subagents, skills (KQL library, Front Door
-origin health, APIM failover), knowledge (DR runbook, architecture), scheduled task, HTTP trigger and incident
+origin health, APIM failover), knowledge (DR runbook, architecture), scheduled task (opt-in), HTTP trigger and incident
 filters. `scripts/configure-sre-agent.ps1` uploads it through the agent data-plane API. Write permissions for the
 runbook (DNS Zone Contributor, Container Apps Contributor) are opt-in through
 `./scripts/enable-sre-remediation.ps1`. See [docs/AZURE-SRE-AGENT-SETUP.md](docs/AZURE-SRE-AGENT-SETUP.md).

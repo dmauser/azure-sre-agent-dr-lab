@@ -44,7 +44,8 @@ if (-not $ThreadId) {
     Write-Step "Waiting up to $WaitForThreadMinutes min for a '$TitleMatch' thread on sre-$Agent created after $($afterUtc.ToString('HH:mm:ss'))Z"
     $deadline = (Get-Date).AddMinutes($WaitForThreadMinutes)
     while (-not $ThreadId) {
-        $r = Invoke-SreApi -Method GET -Endpoint $ep -Path '/api/v1/threads?top=50'
+        # The threads API returns oldest-first, so a small top hides new threads once an agent has more.
+        $r = Invoke-SreApi -Method GET -Endpoint $ep -Path '/api/v1/threads?top=1000'
         $hit = @($r.value) | Where-Object { ([datetimeoffset]$_.createdTimestamp).UtcDateTime -gt $afterUtc -and $_.title -match $TitleMatch } |
             Sort-Object { [datetimeoffset]$_.createdTimestamp } | Select-Object -First 1
         if ($hit) { $ThreadId = $hit.id; break }

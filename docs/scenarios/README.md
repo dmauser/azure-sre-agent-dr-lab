@@ -19,7 +19,7 @@ to `sre-ops-eus2`, and failing over would not help at all. See
 | 01 | [APIM region outage](01-apim-region-outage.md) | Availability | Primary APIM unreachable (Chaos Studio NSG deny) | `dr-lab-api-unreachable-internal`, `dr-lab-internet-origin-degraded` | Sev1 | `sre-dr-cus` → `regional-failover` | Internet automatic; internal after approval |
 | 02 | [Service Health event](02-service-health-advisory.md) | Risk | Nothing yet — simulated Service Health incident for East US 2 | `dr-lab-service-health-eastus2` | Sev1 | `sre-dr-cus` → `regional-failover` | **No** — prepare only |
 | 03 | [Major incident P1](03-major-incident-p1.md) | Process | ITSM declares a P1 (simulated ServiceNow webhook) | HTTP trigger `major-incident-p1` | P1 | `sre-dr-cus` (HTTP trigger) | Only if evidence supports it |
-| 04 | [DR configuration drift](04-dr-config-drift.md) | Readiness | DR `APP_VERSION` stale | Daily task `dr-readiness-daily` | — | `sre-dr-cus` → `dr-readiness` | No — fix drift |
+| 04 | [DR configuration drift](04-dr-config-drift.md) | Readiness | DR `APP_VERSION` stale | On-demand readiness check (daily task opt-in) | — | `sre-dr-cus` → `dr-readiness` | No — fix drift |
 | 05 | [Full regional failure](05-full-region-failure.md) | Disaster | Peering cut, Front Door blocked, APIM down, Service Health incident, ops agent "gone" | All of the above | Sev1 | `sre-dr-cus` alone | Yes (full runbook) |
 
 ### In-region scenarios (S06–S09)
@@ -65,7 +65,7 @@ flowchart LR
     SH[SimulatedServiceHealth_CL]
     AFD[Front Door origin health<br/>/health/deep]
     T[HTTP trigger thread]
-    RT[Daily readiness task]
+    RT[Readiness check<br/>on demand / opt-in daily]
   end
   subgraph Alerts["Azure Monitor alerts dr-lab-*"]
     A1[api-unreachable-internal Sev1]
@@ -113,15 +113,22 @@ flowchart LR
   end
   S6 & S7 & S8 --> LD --> GL
   GL --> B1 & B2 & B3
-  B1 & B2 & B3 --> OPS[sre-ops-eus2<br/>response plan app-lab-inregion<br/>→ app-incident-investigator]
+  B1 & B2 & B3 -- "-eus2" --> OPS[sre-ops-eus2<br/>response plans app-lab-orders-*-eus2<br/>→ app-incident-investigator]
+  B1 & B2 & B3 -- "-cus (after a failover)" --> DRI[sre-dr-cus<br/>response plans app-lab-orders-*-cus<br/>→ app-incident-investigator-cus]
   S9 --> OPS
-  OPS -.A2A read-only: regional?.-> DRA[sre-dr-cus]
+  OPS -.A2A read-only: regional?.-> DRA[sre-dr-cus · dr-status]
+  DRI -.A2A read-only: East US 2 context?.-> OPSS[sre-ops-eus2 · ops-status]
 ```
 
 </details>
 
-The global scenario has its own probe and its own two alerts; they match the same `app-lab-inregion` response plan
-(title contains `app-lab-`), so the ops agent investigates them too:
+In-region ownership is **region-local**: the `-eus2` alerts go to the ops agent, the same alerts in Central US
+(`-cus`) to the DR agent's `app-incident-investigator-cus`. S06–S08 inject into the primary and `lab-load` goes
+through the active region, so exercising the Central US path needs a failover first (Central US is pilot light at
+`minReplicas` 0 otherwise).
+
+The global scenario has its own probe and its own two alerts; they match the ops agent's `app-lab-client` response
+plan (title contains `app-lab-client-`), so the ops agent investigates them in both regions:
 
 <details open>
 <summary><b>Diagram: How the scenarios are built</b> (click to collapse/expand)</summary>
@@ -218,7 +225,7 @@ Rehearsal on 2026-12-16 (CLI scripts; the controller runs the same steps in para
 |---|---|---|---|---|---|
 | S01 APIM region outage | 4 s | ~4 min | 15 s | 8 s | Front Door POPs converge on Central US 5–8 min after inject; verify shows the origin per edge POP |
 | S02 Service Health | 2 s | ~1 min | — | 3 s | Reset finds the TrackingId in Log Analytics, so it also works without local state |
-| S04 DR drift | 25 s | — (daily task) | — | 23 s | |
+| S04 DR drift | 25 s | — (readiness check) | — | 23 s | |
 | S05 Full region failure | 47 s | ~1 / 4 / 8 min | 84 s | 46 s | Service health, internal unreachable and internet origin degraded fire in that order; verify waits on three timed-out internal calls |
 | S06 Bad release | 78 s | ~4.7 min | — | 87 s | Revision rollout and load start run in parallel |
 | S07 Latency | ~100 s | ~4.5 min | — | 75 s | |

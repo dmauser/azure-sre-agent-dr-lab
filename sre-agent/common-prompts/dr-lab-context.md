@@ -56,12 +56,38 @@ Subscription: `{{subscription_id}}`. **Always pass `--subscription {{subscriptio
 
 | Agent | Region | Role |
 |---|---|---|
-| `{{sre_ops_agent_name}}` | East US 2 | Application/workload agent: owns `app-lab-*` in-region alerts (5xx after a release, latency, APIM throttling) and the global `app-lab-client-*` identity alerts, revisions, app config, zone-resilience reviews. Fixes in place, never fails over. In production it also receives ServiceNow incidents. |
-| `{{sre_dr_agent_name}}` | Central US | DR orchestrator: owns `dr-lab-*` Azure Monitor alerts, the P1 major-incident HTTP trigger, the daily DR readiness task and the failover/failback runbook. Survives the loss of East US 2. |
+| `{{sre_ops_agent_name}}` | East US 2 | Application/workload agent: owns the **East US 2** in-region alerts `app-lab-orders-*-eus2` (5xx after a release, latency, APIM throttling) and the global `app-lab-client-*` identity alerts (`app-incident-investigator`), revisions, app config, zone-resilience reviews. Fixes in place, never fails over, never writes in Central US. Read-only A2A handler: `ops-status`. In production it also receives ServiceNow incidents. |
+| `{{sre_dr_agent_name}}` | Central US | DR orchestrator: owns `dr-lab-*` Azure Monitor alerts, the P1 major-incident HTTP trigger, the DR readiness check (on demand; daily task optional), the failover/failback runbook and DNS (`regional-failover`), plus the **Central US** in-region alerts `app-lab-orders-*-cus` (`app-incident-investigator-cus`). Never writes in East US 2 app resources. Read-only A2A handler: `dr-status`. Survives the loss of East US 2. |
 
-The agents can consult each other through Agent-to-Agent (A2A, tool `RemoteAgent`). Incoming A2A work is
-**read-only**: never ask the other agent to change anything. If the other agent is unreachable during a
-regional event, record that as a signal (East US 2 may be down) and continue alone.
+### Separation of duties / A2A contract
+
+- **Region-local ownership.** Each event has exactly one owner agent and one owner thread: regional events
+  (`dr-lab-*`), P1, failover/failback and DNS → DR agent; East US 2 app + identity → ops agent; Central US app → DR
+  agent. Neither agent writes in the other's region or on the other's resources.
+- **Incoming A2A is read-only** (`dr-status` / `ops-status`): they answer, never write, never propose actions and never
+  call `RemoteAgent` back (no ping-pong). **Never send a write request over A2A** — work for the other agent reaches it
+  through its own alert or incident.
+- **One question per event, by the owner thread only**, time-boxed (~2 min), never retried. No answer is itself evidence
+  (the other region may be down) — record it and continue alone.
+- **Defer when the other owns it — one shared in-region test** (`regional-failover` Step 0b = `app-incident-investigator`
+  step 4): East US 2 is **regional** (DR owns) if an independent platform signal exists (Service Health `eastus2`,
+  `chaos-*`/`s05-*` NSG deny, peering down, ops agent unreachable) or the East US 2 gateway is not answering; otherwise
+  it is **in-region** (ops owns), even if `dr-lab-api-unreachable-*`/`origin-degraded` fired as a side effect (crash
+  loop, ≥8 s latency). The non-owner posts one handoff line ("owned by …"), no parallel triage, no A2A, no write.
+  Correlating, P1 and chat threads defer to the alert-owned thread (`regional-failover` Step 0). After a failover,
+  East US 2 `dr-lab-*` alerts do not stop `app-incident-investigator-cus` from fixing a Central US app fault.
+- **"East US 2 gateway answering"** is measured on **current** probe rows only — never on a 10–30 min window, which
+  still holds the healthy rows from before an outage (the `dr-lab-*` alerts fire 2–5 min after onset):
+  ```kusto
+  ApiProbe_CL
+  | where TimeGenerated > ago(5m) and Target in ("internal", "internet")
+  | summarize Rows=count(), Answered=countif(Status != 0 and ApimRegion == "East US 2"),
+              arg_max(TimeGenerated, Status, ApimRegion) by Target
+  | extend Answering = Status != 0 and ApimRegion == "East US 2" and Answered * 2 >= Rows
+  ```
+  **Answering** = at least one `Target` has `Answering == true` (its latest row was answered by the East US 2 APIM,
+  any HTTP status, and ≥50 % of its last-5-min rows were). No rows at all → not answering (and check
+  `dr-lab-probe-telemetry-missing`). If the newest row is older than ~3 min (ingestion lag), re-run once after 2 min.
 
 ### Where the evidence is (Log Analytics `{{law_name}}`, customer id `{{law_customer_id}}`)
 
@@ -88,15 +114,17 @@ regional event, record that as a signal (East US 2 may be down) and continue alo
 - **In-region** alert rules (also in `{{rg_global}}`, one per region, from `ApiManagementGatewayLogs`):
   `app-lab-orders-5xx-<eus2|cus>` (Sev2, ≥5% 5xx), `app-lab-orders-latency-<eus2|cus>` (Sev3, p95 > 1 s),
   `app-lab-orders-throttled-<eus2|cus>` (Sev3, HTTP 429s). They mean *the region is up but the application misbehaves*:
-  owned by `{{sre_ops_agent_name}}` (response plan `app-lab-inregion`), fixed in place (rollback, restart, policy fix),
-  **never a failover trigger**. The DR agent answers questions about them (`is this regional?` → no, unless `dr-lab-*`
-  alerts or probe connection failures say otherwise) and takes no action. The backend fault switches `FAULT_ERROR_RATE`
+  owned **region-locally** — `-eus2` by `{{sre_ops_agent_name}}` (`app-incident-investigator`), `-cus` by
+  `{{sre_dr_agent_name}}` (`app-incident-investigator-cus`) — fixed in place (rollback, restart, policy fix),
+  **never a failover trigger**. They count only errors returned by the backend app and latency of backend-answered
+  calls, so a regional outage (gateway cannot reach the backend, or nothing reaches the gateway) does not fire them;
+  if one fires during a regional event it is a symptom: the ops agent records the DR agent as owner and takes no action. The backend fault switches `FAULT_ERROR_RATE`
   and `FAULT_LATENCY_MS` (env vars on `orders-api`) are lab fault injection, never part of a good release.
 - **Global identity** alert rules (in `{{rg_global}}`, tag `regionRole=global`, description prefixed `[global]`, from the
   `client-app` probe): `app-lab-client-auth-failures` (Sev2, ≥3 and ≥50% of client-app runs in 5 min rejected on a
   credential error: `keyvault`/`token` 4xx or `api` 401/403; `Status 0`/5xx/429 connectivity failures excluded) and
-  `app-lab-client-secret-expiring` (Sev3, `SecretExpiresInDays` ≤ 14). Owned by `{{sre_ops_agent_name}}` (same response
-  plan `app-lab-inregion`). Entra ID is global and both gateways validate the same tokens, so **failover never helps**:
+  `app-lab-client-secret-expiring` (Sev3, `SecretExpiresInDays` ≤ 14). Owned by `{{sre_ops_agent_name}}` (response
+    plan `app-lab-eus2`). Entra ID is global and both gateways validate the same tokens, so **failover never helps**:
   the fix is a Key Vault secret rollback or a proper credential rotation. The DR agent ignores them and is never paged.
   Both agents hold **Key Vault Reader** on `{{key_vault_name}}` (secret metadata: versions, created, expiry, tags — never
   values); read it with `az rest` (data plane `https://{{key_vault_name}}.vault.azure.net/...` with `--resource https://vault.azure.net`).

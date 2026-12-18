@@ -5,6 +5,7 @@ agent: dr-readiness
 cronExpression: 0 13 * * *
 agentMode: Review
 targetAgent: dr
+optIn: deployed only with configure-sre-agent.ps1 -EnableReadinessSchedule (~5-15 AAU per run); otherwise deleted
 ---
 
 Run the full DR readiness check for the Contoso Orders API (all checks in the `dr-readiness` instructions) and

@@ -1,11 +1,15 @@
 {
-  "$comment": "Incident response plans (Azure Monitor incident platform) per agent. Applied by scripts/configure-sre-agent.ps1: filters listed here are created/updated; every other filter on that agent (including the default 'quickstart' plan) is deleted. {{...}} placeholders are replaced from Terraform outputs. The ops agent owns in-region application incidents (app-lab-* alerts: 5xx, latency, throttling, replica restarts or replicas below the floor in one region, plus the global app-lab-client-* identity alerts) that are fixed in place without failover; in production its incidents can also come from ServiceNow.",
+  "$comment": "Incident response plans (Azure Monitor incident platform) per agent. Applied by scripts/configure-sre-agent.ps1: filters listed here are created/updated; every other filter on that agent (including the default 'quickstart' plan) is deleted. An entry with titleContainsAny expands into one plan per token (each plan matches one substring; the plan is named after the token). {{...}} placeholders are replaced from Terraform outputs. Ownership is region-local: the DR agent owns regional events (dr-lab-*) and in-region incidents in Central US (app-lab-orders-*-cus); the ops agent owns in-region incidents in East US 2 (app-lab-orders-*-eus2) and the global identity alerts (app-lab-client-*). In-region incidents are fixed in place without failover; in production the ops agent's incidents can also come from ServiceNow.",
   "dr": [
     {
       "name": "dr-lab-regional",
-      "description": "All dr-lab-* Azure Monitor alerts (Sev1/Sev2): API unreachable (internal/internet), Service Health East US 2, Front Door origin degraded, probe telemetry missing.",
+      "description": "All dr-lab-* Azure Monitor alerts: API unreachable (internal/internet), Service Health East US 2, Front Door origin degraded, probe telemetry missing (Sev1/Sev2), and the real Service Health activity-log alert dr-lab-real-service-health (activity-log alerts carry no severity and surface as Sev4).",
       "titleContains": "dr-lab-",
-      "priorities": [ "Sev1", "Sev2" ],
+      "priorities": [
+        "Sev1",
+        "Sev2",
+        "Sev4"
+      ],
       "handlingAgent": "regional-failover",
       "agentMode": "Review",
       "isEnabled": true,
@@ -13,14 +17,44 @@
       "$commentMerge": "Portal 'Alert reinvestigation cooldown': alerts matching this plan within mergeWindowHours of an investigation's start join that investigation instead of starting a new one. Merging applies to re-fires of the same alert rule only: distinct dr-lab-* rules open separate threads, and the regional-failover subagent elects one owner among them (Step 0). The portal default (3 h) silently swallows scenario re-runs; 1 h keeps the cost guard and lets you re-run a scenario an hour later.",
       "mergeEnabled": true,
       "mergeWindowHours": 1
+    },
+    {
+      "name": "app-lab-cus",
+      "description": "Central US in-region alerts (Sev2/Sev3): Orders API 5xx, latency and throttling in the DR API Management gateway logs and orders-api replica restarts in Central US. Fixed in place by the DR agent (rollback, restart, policy fix) - never a failover or failback.",
+      "titleContainsAny": [
+        "app-lab-orders-5xx-cus",
+        "app-lab-orders-latency-cus",
+        "app-lab-orders-throttled-cus",
+        "app-lab-orders-restarts-cus"
+      ],
+      "priorities": [
+        "Sev2",
+        "Sev3"
+      ],
+      "handlingAgent": "app-incident-investigator-cus",
+      "agentMode": "Review",
+      "isEnabled": true,
+      "maxAutomatedInvestigationAttempts": 1,
+      "mergeEnabled": true,
+      "mergeWindowHours": 1
     }
   ],
   "ops": [
     {
-      "name": "app-lab-inregion",
-      "description": "All app-lab-* Azure Monitor alerts (Sev2/Sev3): Orders API 5xx, latency and throttling seen in one region's API Management gateway logs, plus orders-api replica restarts (crash loop) and primary replicas below the floor (Container Apps metrics), plus the global identity alerts app-lab-client-* (orders-client app registration: client-credentials failures from the client-app probe, Key Vault client secret expiring). Fixed in place (rollback, restart, policy fix, restore minReplicas, Key Vault secret rollback or proper credential rotation) - never a failover.",
-      "titleContains": "app-lab-",
-      "priorities": [ "Sev2", "Sev3" ],
+      "name": "app-lab-eus2",
+      "description": "East US 2 in-region alerts (Sev2/Sev3): Orders API 5xx, latency and throttling in the primary API Management gateway logs, orders-api replica restarts (crash loop) and replicas below the floor, plus the global identity alerts app-lab-client-* (orders-client app registration: client-credentials failures, Key Vault client secret expiring). Fixed in place (rollback, restart, policy fix, restore minReplicas, secret rollback or rotation) - never a failover.",
+      "titleContainsAny": [
+        "app-lab-orders-5xx-eus2",
+        "app-lab-orders-latency-eus2",
+        "app-lab-orders-throttled-eus2",
+        "app-lab-orders-restarts-eus2",
+        "app-lab-orders-replicas-eus2",
+        "app-lab-client-"
+      ],
+      "priorities": [
+        "Sev2",
+        "Sev3"
+      ],
       "handlingAgent": "app-incident-investigator",
       "agentMode": "Review",
       "isEnabled": true,

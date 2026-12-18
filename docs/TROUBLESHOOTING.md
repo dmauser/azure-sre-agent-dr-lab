@@ -154,7 +154,7 @@ that the revision restarted.
 
 | Alert | Requirement |
 |---|---|
-| `dr-lab-api-unreachable-internal` / `-internet` | ≥ 50 % non-200 for that Target in a 5-minute bin; evaluates every minute → 2–5 min |
+| `dr-lab-api-unreachable-internal` / `-internet` | ≥ 50 % with no answer from the app (`Status 0` or a gateway 5xx without `x-app-version`) for that Target in a 5-minute bin; evaluates every minute → 2–5 min |
 | `dr-lab-service-health-eastus2` | A `SimulatedServiceHealth_CL` row with status Active for eastus2 in the last 15 min |
 | `dr-lab-internet-origin-degraded` | `OriginHealthPercentage` < 90 over 5 min |
 | `dr-lab-probe-telemetry-missing` | Fires when `ApiProbe_CL` has < 1 row in 10 min (every 5 min). If it fires, fix the probe first (section above) — the API alerts above cannot fire without probe rows |
@@ -244,12 +244,18 @@ If ingestion is fine but nothing fires, open the alert rule → *Preview* the qu
 4. The incident may have been merged into an open thread — check existing threads.
 5. Re-apply: `./scripts/configure-sre-agent.ps1 -Agent dr`.
 
-### `app-lab-*` alert fired but no investigation on the ops agent
+### `app-lab-*` alert fired but no investigation on the owning agent
 
-1. `sre-ops-eus2` → *Incident response plans* contains `app-lab-inregion`, enabled, title contains `app-lab-`.
-2. The DR agent is expected to ignore it: `dr-lab-regional` only matches `dr-lab-` titles.
+Ownership is region-local: `app-lab-orders-*-eus2` and `app-lab-client-*` → ops agent, `app-lab-orders-*-cus` → DR agent.
+
+1. `sre-ops-eus2` → *Incident response plans* contains `app-lab-orders-5xx-eus2`, `-latency-eus2`, `-throttled-eus2`,
+   `-restarts-eus2`, `-replicas-eus2` and `app-lab-client`, enabled (each title-contains its own name).
+   For a `-cus` alert check `sre-dr-cus` instead: plans `app-lab-orders-{5xx,latency,throttled,restarts}-cus`,
+   handled by `app-incident-investigator-cus`.
+2. The DR agent's `dr-lab-regional` plan only matches `dr-lab-` titles; the ops agent never sees `-cus` alerts.
 3. A second `app-lab-*` alert within the merge window joins the open thread instead of starting a new one.
-4. Re-apply: `./scripts/configure-sre-agent.ps1 -Agent ops` (filters come from `sre-agent/incident-filters.json`).
+4. Re-apply: `./scripts/configure-sre-agent.ps1 -Agent ops` (or `-Agent dr` for `-cus`; filters come from
+   `sre-agent/incident-filters.json`).
 
 ### HTTP trigger missing or failing
 

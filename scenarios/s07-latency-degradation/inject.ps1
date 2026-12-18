@@ -18,7 +18,7 @@ Write-ScenarioBanner -Id 'S07' -Title 'Latency degradation (East US 2)' -Action 
 
 if ($WhatIf) { Write-Info "WhatIf: az containerapp update -n $app -g $($o['rg_primary']) --set-env-vars FAULT_LATENCY_MS=$LatencyMs"; return }
 Test-ApprovalGate $o | Out-Null
-Test-AlertRearmed 'app-lab-orders-latency' | Out-Null
+Test-AlertRearmed 'app-lab-orders-latency-eus2' | Out-Null
 Set-ScenarioState 'S07' @{ latencyMs = $LatencyMs; previousVersion = (Get-AcaEnvValue $o['rg_primary'] $app 'APP_VERSION'); injectedAt = (Get-Date).ToUniversalTime().ToString('o') }
 $prevRev = Start-AcaEnvUpdate $o $app @("FAULT_LATENCY_MS=$LatencyMs")
 if (-not $NoLoad) { Start-VmLoad $o -Minutes $LoadMinutes }

@@ -42,7 +42,7 @@ const WHAT: Record<string, Partial<Record<ScenarioVerb, string[]>>> = {
       'Starts consumer load on the on-prem VM (systemd unit lab-load, 30 min) through VM run-command.',
       '/healthz is unaffected: Front Door and the probes stay green, nothing fails over.',
     ],
-    verify: ['Shows the env and latest revision, the lab-load status, gateway health (10 min), the app-lab-orders-5xx alert and confirms no dr-lab-* alert / no failover.'],
+    verify: ['Shows the env and latest revision, the lab-load status, gateway health (10 min), the app-lab-orders-5xx-eus2 alert and confirms no dr-lab-* alert / no failover.'],
     reset: [
       'Removes every FAULT_* variable and rolls APP_VERSION back in the same update (new revision), then stops lab-load.',
       'The rollback version is read from Azure, not from controller memory: newest clean revision of the primary app, else the DR app version, else 1.0.0.',
@@ -50,7 +50,7 @@ const WHAT: Record<string, Partial<Record<ScenarioVerb, string[]>>> = {
   },
   s07: {
     inject: ['Sets FAULT_LATENCY_MS=2000 on the primary orders-api (new revision) and waits for the rollout.', 'Starts consumer load on the on-prem VM (lab-load, 30 min).'],
-    verify: ['Shows the env, the lab-load status, gateway p95 (10 min), the app-lab-orders-latency alert and confirms no dr-lab-* alert / no failover.'],
+    verify: ['Shows the env, the lab-load status, gateway p95 (10 min), the app-lab-orders-latency-eus2 alert and confirms no dr-lab-* alert / no failover.'],
     reset: ['Removes every FAULT_* variable (new revision; APP_VERSION untouched) and stops lab-load.'],
   },
   s08: {
@@ -59,7 +59,7 @@ const WHAT: Record<string, Partial<Record<ScenarioVerb, string[]>>> = {
       'If an operation policy already exists it is replaced (the lab baseline has none) - the action log warns when that happens.',
       'Starts consumer load on the on-prem VM (lab-load, 30 min).',
     ],
-    verify: ['Checks the rate-limit policy, the lab-load status, gateway 429 count (10 min), the app-lab-orders-throttled alert and confirms no dr-lab-* alert / no failover.'],
+    verify: ['Checks the rate-limit policy, the lab-load status, gateway 429 count (10 min), the app-lab-orders-throttled-eus2 alert and confirms no dr-lab-* alert / no failover.'],
     reset: ['Deletes any getOrder operation policy (baseline = none, so nothing is saved or restored), re-reads to confirm it is gone and stops lab-load.'],
   },
   s09: {

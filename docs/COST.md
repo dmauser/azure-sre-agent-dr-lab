@@ -127,7 +127,7 @@ The web console ([CONTROLLER.md](CONTROLLER.md)) is **not** included in the tota
 | Flow | How it is billed | Lab |
 |---|---|---|
 | **Always-on** | **4 AAU per agent-hour** from creation until deletion | 2 × 4 × 730 × $0.10 = **$584/month** |
-| **Active** | Token-metered AAU per model while the agent works | ~500 AAU/month baseline (daily readiness task + chats) |
+| **Active** | Token-metered AAU per model while the agent works | ~500 AAU/month baseline (chats + scenario runs; no recurring task by default) |
 
 Typical active-flow consumption (Microsoft Learn examples):
 
@@ -136,14 +136,18 @@ Typical active-flow consumption (Microsoft Learn examples):
 | Quick question in chat | 1.3–3.8 | $0.13–0.38 |
 | Incident investigation (one scenario alert) | 11.7–35.3 | $1.17–3.53 |
 | Investigation + approved remediation (failover) | 30–87 | $3.00–8.70 |
-| Daily `dr-readiness` task | ~5–15 per run | ~$15–45/month |
+| `dr-readiness` check on demand (chat / `ask-agent.ps1`) | ~5–15 per run | $0.50–1.50 per run |
+| Daily `dr-readiness-daily` task (opt-in, `-EnableReadinessSchedule`) | ~5–15 per run | ~$15–45/month if enabled; $0 by default |
 
 Guard-rails configured or recommended by the lab:
 
 - one automated investigation per incident (`maxAutomatedInvestigationAttempts: 1`);
-- only `dr-lab-*` Sev1/Sev2 alerts reach the DR agent, and only `app-lab-*` Sev2/Sev3 alerts reach the ops agent
-  (response plan `app-lab-inregion`, also one automated investigation per incident, 1-hour merge window);
-- a single schedule (daily readiness at 13:00 UTC);
+- only `dr-lab-*` Sev1/Sev2 and the Central US in-region `app-lab-orders-*-cus` Sev2/Sev3 alerts reach the DR agent,
+  and only the East US 2 `app-lab-orders-*-eus2` and global `app-lab-client-*` Sev2/Sev3 alerts reach the ops agent
+  (one response plan per alert name, also one automated investigation per incident, 1-hour merge window; the `-cus`
+  alerts only fire while Central US carries traffic);
+- no recurring schedule by default: the daily readiness task (13:00 UTC) is opt-in with
+  `configure-sre-agent.ps1 -EnableReadinessSchedule`; run the `dr-readiness` check on demand instead;
 - **set the monthly active-flow limit** to the minimum (500 AAU) for a lab — portal step in
   [AZURE-SRE-AGENT-SETUP.md](AZURE-SRE-AGENT-SETUP.md#4c-monthly-agent-unit-limit);
 - there are no free or Dev/Test AAUs; a trial that waives the always-on charge exists for new customers

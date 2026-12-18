@@ -195,9 +195,9 @@ export async function readGatewayHealth(minutes = WINDOW_MINUTES): Promise<Parti
 | where TimeGenerated > ago(${minutes}m)
 | where ApiId == "orders-api"
 | extend Apim = tolower(tostring(split(_ResourceId, "/")[-1]))
-| summarize Calls = count(), GetOrder = countif(OperationId == "getOrder"), GetOrder5xx = countif(OperationId == "getOrder" and ResponseCode >= 500),
-    E5xx = countif(ResponseCode >= 500), T429 = countif(ResponseCode == 429),
-    P95 = percentile(TotalTime, 95), P95Backend = percentile(BackendTime, 95), Last = max(TimeGenerated) by Apim`,
+| summarize Calls = count(), GetOrder = countif(OperationId == "getOrder"), GetOrder5xx = countif(OperationId == "getOrder" and ResponseCode >= 500 and BackendResponseCode >= 500),
+    E5xx = countif(ResponseCode >= 500 and BackendResponseCode >= 500), T429 = countif(ResponseCode == 429),
+    P95 = percentile(iff(BackendResponseCode > 0, TotalTime, long(null)), 95), P95Backend = percentile(BackendTime, 95), Last = max(TimeGenerated) by Apim`,
     `PT${minutes + 5}M`,
   );
   const out: Partial<Record<Region, GatewayHealth>> = {};
